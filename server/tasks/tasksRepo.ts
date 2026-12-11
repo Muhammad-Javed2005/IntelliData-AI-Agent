@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { AppError } from '../core/errors.js';
+import { AppError } from '../core/errors.ts';
 
 export type TaskStatus =
   | 'queued'

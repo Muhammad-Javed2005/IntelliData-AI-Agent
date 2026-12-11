@@ -1,13 +1,13 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { EmailAdapter } from '../adapters/email.js';
-import { AuditRepository } from '../audit/auditRepo.js';
-import { getSettings } from '../core/config.js';
-import { AppError } from '../core/errors.js';
-import { PlatformSettingsRepository } from '../core/settingsRepo.js';
-import { AuthRepository, type UserRow } from './authRepo.js';
-import { dummyPasswordWork, hashPassword, validatePasswordPolicy, verifyPassword } from './passwords.js';
-import { generateOpaqueToken, hashOpaqueToken, signAccessToken } from './tokens.js';
+import { EmailAdapter } from '../adapters/email.ts';
+import { AuditRepository } from '../audit/auditRepo.ts';
+import { getSettings } from '../core/config.ts';
+import { AppError } from '../core/errors.ts';
+import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import { AuthRepository, type UserRow } from './authRepo.ts';
+import { dummyPasswordWork, hashPassword, validatePasswordPolicy, verifyPassword } from './passwords.ts';
+import { generateOpaqueToken, hashOpaqueToken, signAccessToken } from './tokens.ts';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -59,7 +59,7 @@ export class AuthService {
     return this.settingsRepo.get<number>('min_password_length', 12);
   }
 
-  private sendVerificationEmail(user: UserRow): void {
+  private async sendVerificationEmail(user: UserRow): Promise<void> {
     const rawToken = generateOpaqueToken();
     const tokenHash = hashOpaqueToken(rawToken);
     const expiresAt = new Date(Date.now() + VERIFY_TTL_MS).toISOString();
@@ -72,7 +72,7 @@ export class AuthService {
     });
     const appUrl = getSettings().appUrl.replace(/\/+$/, '');
     const actionUrl = `${appUrl}/verify-email?token=${encodeURIComponent(rawToken)}`;
-    this.emailAdapter.sendTransactionalEmail({
+    await this.emailAdapter.sendTransactionalEmail({
       to: user.email_normalized,
       subject: 'Verify your IntelliData-AI email address',
       bodyText: `Verify your IntelliData-AI account by visiting: ${actionUrl} (expires in 24 hours).`,
@@ -105,7 +105,7 @@ export class AuthService {
       emailVerifiedAt: null,
     });
 
-    this.sendVerificationEmail(user);
+    await this.sendVerificationEmail(user);
     this.audit.record({
       actorId: user.id,
       action: 'auth.register',
@@ -156,7 +156,7 @@ export class AuthService {
       // Uniform timing & response (ER-003)
       await dummyPasswordWork();
     } else {
-      this.sendVerificationEmail(user);
+      await this.sendVerificationEmail(user);
       this.audit.record({
         actorId: user.id,
         action: 'auth.resend_verification',
@@ -351,7 +351,7 @@ export class AuthService {
       });
       const appUrl = getSettings().appUrl.replace(/\/+$/, '');
       const actionUrl = `${appUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
-      this.emailAdapter.sendTransactionalEmail({
+      await this.emailAdapter.sendTransactionalEmail({
         to: user.email_normalized,
         subject: 'Reset your IntelliData-AI password',
         bodyText: `Reset your password by visiting: ${actionUrl} (expires in 1 hour).`,

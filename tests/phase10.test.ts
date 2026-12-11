@@ -3,18 +3,18 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createApiApp } from '../server/app.js';
+import { createApiApp } from '../server/app.ts';
 import {
   decryptSecretEnvelope,
   encryptSecretEnvelope,
   rewrapAllConnectionSecrets,
-} from '../server/connections/cryptoEnvelope.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { withResourceLock } from '../server/core/locks.js';
-import { getOperationalMetrics, resetOperationalMetrics } from '../server/core/metrics.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { registerV1Routes } from '../server/routes.js';
+} from '../server/connections/cryptoEnvelope.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { withResourceLock } from '../server/core/locks.ts';
+import { getOperationalMetrics, resetOperationalMetrics } from '../server/core/metrics.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { registerV1Routes } from '../server/routes.ts';
 
 let server: http.Server;
 let baseUrl = '';

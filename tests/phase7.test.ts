@@ -3,16 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { createApiApp } from '../server/app.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { PlatformSettingsRepository } from '../server/core/settingsRepo.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { registerV1Routes } from '../server/routes.js';
-import { SqlExecutor } from '../server/sqlops/sqlExecutor.js';
-import { validateSqlAgainstSchema } from '../server/sqlops/sqlValidator.js';
-import { TasksService } from '../server/tasks/tasksService.js';
-import type { SchemaObject } from '../src/types/api.js';
+import { createApiApp } from '../server/app.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { PlatformSettingsRepository } from '../server/core/settingsRepo.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { registerV1Routes } from '../server/routes.ts';
+import { SqlExecutor } from '../server/sqlops/sqlExecutor.ts';
+import { validateSqlAgainstSchema } from '../server/sqlops/sqlValidator.ts';
+import { TasksService } from '../server/tasks/tasksService.ts';
+import type { SchemaObject } from '../src/types/api.ts';
 
 describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
   let tmpDir: string;

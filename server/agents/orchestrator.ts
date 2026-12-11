@@ -1,17 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { ConnectionsRepository } from '../connections/connectionsRepo.js';
-import { AppError } from '../core/errors.js';
-import { FilesRepository } from '../files/filesRepo.js';
-import { LlmGateway, type LlmTransport } from '../llm/llmGateway.js';
-import type { TaskRunContext } from '../tasks/tasksService.js';
-import type { DatasetProfile, SchemaObject } from '../../src/types/api.js';
-import { AgentRunsRepository, type AgentCheckpointState } from './agentRunsRepo.js';
+import { ConnectionsRepository } from '../connections/connectionsRepo.ts';
+import { AppError } from '../core/errors.ts';
+import { FilesRepository } from '../files/filesRepo.ts';
+import { LlmGateway, type LlmTransport } from '../llm/llmGateway.ts';
+import type { TaskRunContext } from '../tasks/tasksService.ts';
+import type { DatasetProfile, SchemaObject } from '../../src/types/api.ts';
+import { AgentRunsRepository, type AgentCheckpointState } from './agentRunsRepo.ts';
 import {
   selectDatasetContext,
   selectSchemaContext,
   trimConversationHistory,
   type ConversationTurn,
-} from './contextSelector.js';
+} from './contextSelector.ts';
 import {
   PROMPT_VERSIONS,
   REVIEW_JSON_SCHEMA,
@@ -23,7 +23,7 @@ import {
   SYSTEM_INSTRUCTIONS,
   SchemaHelpOutputSchema,
   SqlDraftOutputSchema,
-} from './prompts.js';
+} from './prompts.ts';
 
 export const GRAPH_VERSION = '1.0.0';
 const NODE_TIMEOUT_MS = 45_000;

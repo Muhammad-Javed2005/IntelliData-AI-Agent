@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getSettings } from '../core/config.js';
-import { runMigrations } from './migrations.js';
+import { getSettings } from '../core/config.ts';
+import { runMigrations } from './migrations.ts';
 
 let appDb: DatabaseSync | null = null;
 let currentDbPath: string | null = null;

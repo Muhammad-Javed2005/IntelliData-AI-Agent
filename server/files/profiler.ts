@@ -1,8 +1,8 @@
 import ExcelJS from 'exceljs';
 import fs from 'node:fs';
 import readline from 'node:readline';
-import { AppError } from '../core/errors.js';
-import type { DatasetColumnProfile, DatasetProfile } from '../../src/types/api.js';
+import { AppError } from '../core/errors.ts';
+import type { DatasetColumnProfile, DatasetProfile } from '../../src/types/api.ts';
 
 export interface ProfiledDatasetResult {
   worksheet: string;

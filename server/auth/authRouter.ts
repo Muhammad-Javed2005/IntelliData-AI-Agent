@@ -1,12 +1,12 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
-import { EmailAdapter } from '../adapters/email.js';
-import { getSettings } from '../core/config.js';
-import { AppError } from '../core/errors.js';
-import { rateLimitMiddleware } from '../core/rateLimit.js';
-import { getAppDb } from '../db/database.js';
-import { AuthService } from './authService.js';
-import { requireAuth, verifyCookieCsrf, type AuthenticatedRequest } from './middleware.js';
+import { EmailAdapter } from '../adapters/email.ts';
+import { getSettings } from '../core/config.ts';
+import { AppError } from '../core/errors.ts';
+import { rateLimitMiddleware } from '../core/rateLimit.ts';
+import { getAppDb } from '../db/database.ts';
+import { AuthService } from './authService.ts';
+import { requireAuth, verifyCookieCsrf, type AuthenticatedRequest } from './middleware.ts';
 
 const REFRESH_COOKIE_NAME = 'intellidata_refresh';
 

@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { ConnectionsRepository } from '../connections/connectionsRepo.js';
-import { AppError } from '../core/errors.js';
-import { FilesRepository } from '../files/filesRepo.js';
-import { OwnerScopedRepository } from '../repositories/base.js';
+import { ConnectionsRepository } from '../connections/connectionsRepo.ts';
+import { AppError } from '../core/errors.ts';
+import { FilesRepository } from '../files/filesRepo.ts';
+import { OwnerScopedRepository } from '../repositories/base.ts';
 
 export interface ChatSessionRow {
   id: string;

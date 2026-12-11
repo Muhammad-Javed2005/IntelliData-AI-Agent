@@ -1,10 +1,10 @@
 import express from 'express';
 import { z } from 'zod';
-import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.js';
-import { AppError } from '../core/errors.js';
-import { getAppDb } from '../db/database.js';
-import { ProposalsRepository } from './proposalsRepo.js';
-import { SqlExecutor } from './sqlExecutor.js';
+import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.ts';
+import { AppError } from '../core/errors.ts';
+import { getAppDb } from '../db/database.ts';
+import { ProposalsRepository } from './proposalsRepo.ts';
+import { SqlExecutor } from './sqlExecutor.ts';
 
 const ConfirmSchema = z.object({
   sql_hash: z.string().min(16),

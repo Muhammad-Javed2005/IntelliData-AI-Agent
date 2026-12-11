@@ -1,14 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { AuditRepository } from '../audit/auditRepo.js';
-import { getDbAdapter } from '../connections/adapters.js';
-import { ConnectionsRepository } from '../connections/connectionsRepo.js';
-import { ConnectionsService } from '../connections/connectionsService.js';
-import { AppError } from '../core/errors.js';
-import { PlatformSettingsRepository } from '../core/settingsRepo.js';
-import { TasksRepository } from '../tasks/tasksRepo.js';
-import type { SchemaObject } from '../../src/types/api.js';
-import { ProposalsRepository } from './proposalsRepo.js';
-import { validateSqlAgainstSchema } from './sqlValidator.js';
+import { AuditRepository } from '../audit/auditRepo.ts';
+import { getDbAdapter } from '../connections/adapters.ts';
+import { ConnectionsRepository } from '../connections/connectionsRepo.ts';
+import { ConnectionsService } from '../connections/connectionsService.ts';
+import { AppError } from '../core/errors.ts';
+import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import { TasksRepository } from '../tasks/tasksRepo.ts';
+import type { SchemaObject } from '../../src/types/api.ts';
+import { ProposalsRepository } from './proposalsRepo.ts';
+import { validateSqlAgainstSchema } from './sqlValidator.ts';
 
 export class SqlExecutor {
   private readonly db: DatabaseSync;

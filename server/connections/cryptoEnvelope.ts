@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { getSettings } from '../core/config.js';
-import { AppError } from '../core/errors.js';
+import { getSettings } from '../core/config.ts';
+import { AppError } from '../core/errors.ts';
 
 export interface EncryptedEnvelope {
   ciphertext: string;

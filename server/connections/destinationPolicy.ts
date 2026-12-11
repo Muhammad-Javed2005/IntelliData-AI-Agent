@@ -1,7 +1,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { AppError } from '../core/errors.js';
+import { AppError } from '../core/errors.ts';
 
 export interface ValidatedDestination {
   host: string;

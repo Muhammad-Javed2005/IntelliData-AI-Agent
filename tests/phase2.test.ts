@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { createApiApp } from '../server/app.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { registerV1Routes } from '../server/routes.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { requireAuth, requireVerified } from '../server/auth/middleware.js';
+import { createApiApp } from '../server/app.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { registerV1Routes } from '../server/routes.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { requireAuth, requireVerified } from '../server/auth/middleware.ts';
+import { EmailAdapter } from '../server/adapters/email.ts';
 
 describe('Phase 2 · Authentication and User Management', () => {
   let tmpDir: string;
@@ -213,5 +214,72 @@ describe('Phase 2 · Authentication and User Management', () => {
       }),
     });
     expect(secondClaim.status).toBe(403);
+  });
+
+  it('sends transactional email via Resend, normalizes consumer domains to onboarding@resend.dev, and falls back on unverified custom domain', async () => {
+    const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      calls.push({
+        url: String(url),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: parsedBody,
+      });
+      if (parsedBody.from === 'Team <noreply@unverified-custom.example>') {
+        return new Response(
+          JSON.stringify({ message: 'Domain is not verified.' }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ id: 're_test_123' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const prevKey = process.env.RESEND_API_KEY;
+    const prevFrom = process.env.EMAIL_FROM;
+    try {
+      // Case 1: gmail.com EMAIL_FROM skips doomed 403 call and sends cleanly via onboarding@resend.dev
+      process.env.RESEND_API_KEY = 're_test_key_12345';
+      process.env.EMAIL_FROM = 'Muhammad Javed <muhammadjaved.tech5@gmail.com>';
+      resetSettingsCache();
+
+      const adapter = new EmailAdapter(getAppDb(), mockFetch);
+      await adapter.sendTransactionalEmail({
+        to: 'muhammadjaved.tech5@gmail.com',
+        subject: 'Verify your IntelliData-AI email address',
+        bodyText: 'Verify link: https://example.com/verify-email?token=abc',
+        actionUrl: 'https://example.com/verify-email?token=abc',
+        purpose: 'verify_email',
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0].url).toBe('https://api.resend.com/emails');
+      expect(calls[0].headers.Authorization).toBe('Bearer re_test_key_12345');
+      expect(calls[0].body.from).toBe('Muhammad Javed <onboarding@resend.dev>');
+      expect(calls[0].body.to).toEqual(['muhammadjaved.tech5@gmail.com']);
+
+      // Case 2: unverified custom domain falls back to onboarding@resend.dev
+      process.env.EMAIL_FROM = 'Team <noreply@unverified-custom.example>';
+      resetSettingsCache();
+      await adapter.sendTransactionalEmail({
+        to: 'muhammadjaved.tech5@gmail.com',
+        subject: 'Reset password',
+        bodyText: 'Reset link: https://example.com/reset-password?token=xyz',
+        actionUrl: 'https://example.com/reset-password?token=xyz',
+        purpose: 'reset_password',
+      });
+
+      expect(calls).toHaveLength(3);
+      expect(calls[1].body.from).toBe('Team <noreply@unverified-custom.example>');
+      expect(calls[2].body.from).toBe('IntelliData-AI <onboarding@resend.dev>');
+    } finally {
+      if (prevKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevKey;
+      if (prevFrom === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = prevFrom;
+      resetSettingsCache();
+    }
   });
 });

@@ -4,12 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import ExcelJS from 'exceljs';
-import { createApiApp } from '../server/app.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { closeAppDb } from '../server/db/database.js';
-import { registerV1Routes } from '../server/routes.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { maskPreviewRows } from '../server/files/masking.js';
+import { createApiApp } from '../server/app.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { closeAppDb } from '../server/db/database.ts';
+import { registerV1Routes } from '../server/routes.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { maskPreviewRows } from '../server/files/masking.ts';
 
 describe('Phase 4 · File Upload & Dataset Profiling', () => {
   let tmpDir: string;

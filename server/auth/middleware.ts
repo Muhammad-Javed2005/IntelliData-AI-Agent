@@ -1,8 +1,8 @@
 import type { NextFunction, Request, Response } from 'express';
-import { AppError } from '../core/errors.js';
-import { getAppDb } from '../db/database.js';
-import { AuthRepository, type UserRow } from './authRepo.js';
-import { verifyAccessToken } from './tokens.js';
+import { AppError } from '../core/errors.ts';
+import { getAppDb } from '../db/database.ts';
+import { AuthRepository, type UserRow } from './authRepo.ts';
+import { verifyAccessToken } from './tokens.ts';
 
 export interface AuthenticatedRequest extends Request {
   user?: UserRow;

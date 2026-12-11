@@ -495,6 +495,8 @@ export function VerifyEmailPage({
   );
   const [resendEmail, setResendEmail] = useState('');
   const [resendSent, setResendSent] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendError, setResendError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!token) return;
@@ -524,12 +526,21 @@ export function VerifyEmailPage({
 
   const handleResend = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiRequest('/v1/auth/resend-verification', {
-      method: 'POST',
-      body: JSON.stringify({ email: resendEmail }),
-      skipAuthRefresh: true,
-    });
-    setResendSent(true);
+    setResendError(null);
+    setResendSent(false);
+    setResendLoading(true);
+    try {
+      await apiRequest('/v1/auth/resend-verification', {
+        method: 'POST',
+        body: JSON.stringify({ email: resendEmail }),
+        skipAuthRefresh: true,
+      });
+      setResendSent(true);
+    } catch (err) {
+      setResendError(err instanceof ApiClientError ? err.message : 'Unable to send verification link.');
+    } finally {
+      setResendLoading(false);
+    }
   };
 
   return (
@@ -565,9 +576,12 @@ export function VerifyEmailPage({
                   required
                 />
               </FormField>
-              <Button type="submit" variant="outline" className="w-full">
+              <Button type="submit" variant="outline" loading={resendLoading} className="w-full">
                 Send new verification link
               </Button>
+              {resendError && (
+                <p className="text-xs text-[var(--status-danger)]">{resendError}</p>
+              )}
               {resendSent && (
                 <p className="text-xs text-[var(--text-secondary)]">
                   If an eligible unverified account exists, a new link was sent.

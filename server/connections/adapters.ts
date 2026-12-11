@@ -3,11 +3,11 @@ import net from 'node:net';
 import pg from 'pg';
 import mysql from 'mysql2/promise';
 import type { DatabaseSync as AppDatabaseSync } from 'node:sqlite';
-import { resolveSafeStoragePath } from '../adapters/storage.js';
-import { AppError } from '../core/errors.js';
-import { validateDatabaseDestination } from './destinationPolicy.js';
-import { sanitizeDriverError } from './errorSanitizer.js';
-import type { SchemaObject } from '../../src/types/api.js';
+import { resolveSafeStoragePath } from '../adapters/storage.ts';
+import { AppError } from '../core/errors.ts';
+import { validateDatabaseDestination } from './destinationPolicy.ts';
+import { sanitizeDriverError } from './errorSanitizer.ts';
+import type { SchemaObject } from '../../src/types/api.ts';
 
 export interface ConnectionRuntimeTarget {
   id: string;

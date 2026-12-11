@@ -3,17 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { createApiApp } from '../server/app.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { registerV1Routes } from '../server/routes.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { validateDatabaseDestination } from '../server/connections/destinationPolicy.js';
+import { createApiApp } from '../server/app.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { registerV1Routes } from '../server/routes.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { validateDatabaseDestination } from '../server/connections/destinationPolicy.ts';
 import {
   decryptSecretEnvelope,
   encryptSecretEnvelope,
-} from '../server/connections/cryptoEnvelope.js';
-import { sanitizeDriverError } from '../server/connections/errorSanitizer.js';
+} from '../server/connections/cryptoEnvelope.ts';
+import { sanitizeDriverError } from '../server/connections/errorSanitizer.ts';
 
 describe('Phase 3 · Database Connections, SSRF Policy & Schema Discovery', () => {
   let tmpDir: string;

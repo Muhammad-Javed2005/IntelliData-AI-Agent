@@ -1,5 +1,5 @@
-import { maskPreviewRows } from '../files/masking.js';
-import type { DatasetProfile, SchemaObject } from '../../src/types/api.js';
+import { maskPreviewRows } from '../files/masking.ts';
+import type { DatasetProfile, SchemaObject } from '../../src/types/api.ts';
 
 export interface SelectedSchemaContext {
   selectedObjects: SchemaObject[];

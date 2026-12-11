@@ -1,4 +1,4 @@
-import { getCorrelationId } from './correlation.js';
+import { getCorrelationId } from './correlation.ts';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 

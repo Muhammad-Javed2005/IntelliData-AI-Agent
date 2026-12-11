@@ -1,22 +1,22 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { z } from 'zod';
-import { AuditRepository } from '../audit/auditRepo.js';
-import { AuthRepository } from '../auth/authRepo.js';
+import { AuditRepository } from '../audit/auditRepo.ts';
+import { AuthRepository } from '../auth/authRepo.ts';
 import {
   requireAdmin,
   requireAuth,
   requireVerified,
   type AuthenticatedRequest,
-} from '../auth/middleware.js';
-import { rewrapAllConnectionSecrets } from '../connections/cryptoEnvelope.js';
-import { getSettings } from '../core/config.js';
-import { AppError } from '../core/errors.js';
-import { getOperationalMetrics } from '../core/metrics.js';
-import { PlatformSettingsRepository } from '../core/settingsRepo.js';
-import { getAppDb } from '../db/database.js';
-import { sweepExpiredResources } from '../files/retention.js';
-import { LlmRegistryRepository } from '../llm/llmRegistryRepo.js';
+} from '../auth/middleware.ts';
+import { rewrapAllConnectionSecrets } from '../connections/cryptoEnvelope.ts';
+import { getSettings } from '../core/config.ts';
+import { AppError } from '../core/errors.ts';
+import { getOperationalMetrics } from '../core/metrics.ts';
+import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import { getAppDb } from '../db/database.ts';
+import { sweepExpiredResources } from '../files/retention.ts';
+import { LlmRegistryRepository } from '../llm/llmRegistryRepo.ts';
 
 const UserStatusSchema = z.object({
   status: z.enum(['active', 'suspended', 'deactivated']),

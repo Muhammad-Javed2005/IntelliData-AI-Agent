@@ -4,16 +4,16 @@ import path from 'node:path';
 import readline from 'node:readline';
 import ExcelJS from 'exceljs';
 import type { DatabaseSync } from 'node:sqlite';
-import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.js';
-import { AuditRepository } from '../audit/auditRepo.js';
-import { AppError } from '../core/errors.js';
-import { PlatformSettingsRepository } from '../core/settingsRepo.js';
-import { FilesRepository } from '../files/filesRepo.js';
-import { coerceCsvValue, parseCsvLine, sniffCsvDelimiter } from '../files/profiler.js';
-import type { DatasetProfile } from '../../src/types/api.js';
-import { validateTransformPlan } from './etlValidator.js';
-import { compileExpression, evaluateAst } from './expressionParser.js';
-import type { TransformStep } from './transformIr.js';
+import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.ts';
+import { AuditRepository } from '../audit/auditRepo.ts';
+import { AppError } from '../core/errors.ts';
+import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import { FilesRepository } from '../files/filesRepo.ts';
+import { coerceCsvValue, parseCsvLine, sniffCsvDelimiter } from '../files/profiler.ts';
+import type { DatasetProfile } from '../../src/types/api.ts';
+import { validateTransformPlan } from './etlValidator.ts';
+import { compileExpression, evaluateAst } from './expressionParser.ts';
+import type { TransformStep } from './transformIr.ts';
 
 async function loadDatasetRows(
   filePath: string,

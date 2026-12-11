@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { deleteObject } from '../adapters/storage.js';
-import { logger } from '../core/logger.js';
-import { TasksService } from '../tasks/tasksService.js';
+import { deleteObject } from '../adapters/storage.ts';
+import { logger } from '../core/logger.ts';
+import { TasksService } from '../tasks/tasksService.ts';
 
 export interface RetentionSweepSummary {
   expiredArtifactsRemoved: number;

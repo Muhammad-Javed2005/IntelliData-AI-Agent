@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { AuditRepository } from '../audit/auditRepo.js';
+import { AuditRepository } from '../audit/auditRepo.ts';
 
 export const AI_PROCESSING_SCOPE = 'ai_data_processing';
 export const CURRENT_POLICY_VERSION = '2026-01';

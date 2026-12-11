@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { getCorrelationId } from '../core/correlation.js';
-import { redactValue } from '../core/logger.js';
+import { getCorrelationId } from '../core/correlation.ts';
+import { redactValue } from '../core/logger.ts';
 
 export interface AuditEventInput {
   actorId?: string | null;

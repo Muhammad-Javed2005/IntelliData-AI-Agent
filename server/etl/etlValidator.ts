@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { AppError } from '../core/errors.js';
-import { FilesRepository } from '../files/filesRepo.js';
-import type { DatasetProfile } from '../../src/types/api.js';
-import { compileExpression } from './expressionParser.js';
-import { TransformPlanSchema, type TransformPlan } from './transformIr.js';
+import { AppError } from '../core/errors.ts';
+import { FilesRepository } from '../files/filesRepo.ts';
+import type { DatasetProfile } from '../../src/types/api.ts';
+import { compileExpression } from './expressionParser.ts';
+import { TransformPlanSchema, type TransformPlan } from './transformIr.ts';
 
 export interface ValidatedEtlResult {
   plan: TransformPlan;

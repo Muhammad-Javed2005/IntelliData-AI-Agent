@@ -8,6 +8,8 @@ const SettingsSchema = z.object({
   appUrl: z.string().default('http://localhost:3000'),
   dataDir: z.string().default(path.resolve(process.cwd(), 'data')),
   geminiApiKey: z.string().optional(),
+  resendApiKey: z.string().optional(),
+  emailFrom: z.string().optional(),
   jwtSigningSecret: z.string().min(16),
   jwtKeyId: z.string().default('key-v1'),
   previousJwtSigningSecret: z.string().optional(),
@@ -33,12 +35,18 @@ export function getSettings(overrides?: Partial<AppSettings>): AppSettings {
     return cachedSettings;
   }
 
+  const rawAppUrl = overrides?.appUrl ?? process.env.APP_URL;
+  const normalizedAppUrl =
+    rawAppUrl && /^https?:\/\//i.test(rawAppUrl.trim()) ? rawAppUrl.trim() : 'http://localhost:3000';
+
   const raw = {
     port: overrides?.port ?? process.env.PORT ?? 3000,
     nodeEnv: overrides?.nodeEnv ?? (process.env.NODE_ENV as 'development' | 'production' | 'test' | undefined) ?? 'development',
-    appUrl: overrides?.appUrl ?? process.env.APP_URL ?? 'http://localhost:3000',
+    appUrl: normalizedAppUrl,
     dataDir: overrides?.dataDir ?? process.env.DATA_DIR ?? path.resolve(process.cwd(), 'data'),
-    geminiApiKey: overrides?.geminiApiKey ?? process.env.GEMINI_API_KEY,
+    geminiApiKey: overrides?.geminiApiKey ?? (process.env.GEMINI_API_KEY || undefined),
+    resendApiKey: overrides?.resendApiKey ?? (process.env.RESEND_API_KEY?.trim() || undefined),
+    emailFrom: overrides?.emailFrom ?? (process.env.EMAIL_FROM?.trim() || undefined),
     jwtSigningSecret: overrides?.jwtSigningSecret ?? process.env.JWT_SIGNING_SECRET ?? EPHEMERAL_JWT_SECRET,
     jwtKeyId: overrides?.jwtKeyId ?? process.env.JWT_KEY_ID ?? 'key-v1',
     previousJwtSigningSecret: overrides?.previousJwtSigningSecret ?? process.env.PREVIOUS_JWT_SIGNING_SECRET,

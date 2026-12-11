@@ -1,14 +1,14 @@
 import express from 'express';
 import { z } from 'zod';
-import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.js';
-import { getCorrelationId } from '../core/correlation.js';
-import { AppError } from '../core/errors.js';
-import { getAppDb } from '../db/database.js';
+import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.ts';
+import { getCorrelationId } from '../core/correlation.ts';
+import { AppError } from '../core/errors.ts';
+import { getAppDb } from '../db/database.ts';
 import {
   AI_PROCESSING_SCOPE,
   CURRENT_POLICY_VERSION,
   ConsentsRepository,
-} from './consentsRepo.js';
+} from './consentsRepo.ts';
 
 const GrantConsentSchema = z.object({
   scope: z.string().min(1).max(64).default(AI_PROCESSING_SCOPE),

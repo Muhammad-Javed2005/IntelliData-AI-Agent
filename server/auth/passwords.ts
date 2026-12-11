@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { AppError } from '../core/errors.js';
+import { AppError } from '../core/errors.ts';
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;

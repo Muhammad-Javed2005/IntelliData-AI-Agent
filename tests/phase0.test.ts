@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureSampleSqliteDb } from '../server/fixtures/sampleDb.js';
+import { ensureSampleSqliteDb } from '../server/fixtures/sampleDb.ts';
 
 describe('Phase 0 · Decision Gate & Setup', () => {
   it('creates and seeds the sample SQLite fixture with valid schema and views', () => {

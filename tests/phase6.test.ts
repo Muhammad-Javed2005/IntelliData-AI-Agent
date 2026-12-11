@@ -3,17 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { createApiApp } from '../server/app.js';
-import { AgentRunsRepository } from '../server/agents/agentRunsRepo.js';
-import { selectDatasetContext, selectSchemaContext } from '../server/agents/contextSelector.js';
-import { AgentOrchestrator } from '../server/agents/orchestrator.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { resetLlmCircuitBreakers } from '../server/llm/llmGateway.js';
-import { registerV1Routes } from '../server/routes.js';
-import { TasksService } from '../server/tasks/tasksService.js';
-import type { SchemaObject } from '../src/types/api.js';
+import { createApiApp } from '../server/app.ts';
+import { AgentRunsRepository } from '../server/agents/agentRunsRepo.ts';
+import { selectDatasetContext, selectSchemaContext } from '../server/agents/contextSelector.ts';
+import { AgentOrchestrator } from '../server/agents/orchestrator.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { resetLlmCircuitBreakers } from '../server/llm/llmGateway.ts';
+import { registerV1Routes } from '../server/routes.ts';
+import { TasksService } from '../server/tasks/tasksService.ts';
+import type { SchemaObject } from '../src/types/api.ts';
 
 describe('Phase 6 · LangGraph-Style Agent Orchestration', () => {
   let tmpDir: string;

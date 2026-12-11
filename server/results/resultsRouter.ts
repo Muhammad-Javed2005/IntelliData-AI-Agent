@@ -1,16 +1,16 @@
 import express from 'express';
 import fs from 'node:fs';
 import ExcelJS from 'exceljs';
-import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.js';
+import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.ts';
 import {
   createExpiringDownloadToken,
   resolveSafeStoragePath,
   verifyExpiringDownloadToken,
-} from '../adapters/storage.js';
-import { AppError } from '../core/errors.js';
-import { getAppDb } from '../db/database.js';
-import { coerceCsvValue, parseCsvLine } from '../files/profiler.js';
-import type { ResultArtifactRow } from '../sqlops/proposalsRepo.js';
+} from '../adapters/storage.ts';
+import { AppError } from '../core/errors.ts';
+import { getAppDb } from '../db/database.ts';
+import { coerceCsvValue, parseCsvLine } from '../files/profiler.ts';
+import type { ResultArtifactRow } from '../sqlops/proposalsRepo.ts';
 
 function getArtifactForOwner(ownerId: string, artifactId: string): ResultArtifactRow {
   const row = getAppDb()

@@ -1,4 +1,4 @@
-import { AppError } from '../core/errors.js';
+import { AppError } from '../core/errors.ts';
 
 export function sanitizeDriverError(err: unknown, secretsToStrip: string[] = []): AppError {
   if (err instanceof AppError) return err;

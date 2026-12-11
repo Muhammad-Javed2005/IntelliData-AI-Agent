@@ -3,15 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { createApiApp } from '../server/app.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { PlatformSettingsRepository } from '../server/core/settingsRepo.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { EtlExecutor } from '../server/etl/etlExecutor.js';
-import { compileExpression, evaluateAst } from '../server/etl/expressionParser.js';
-import { registerV1Routes } from '../server/routes.js';
-import { TasksService } from '../server/tasks/tasksService.js';
+import { createApiApp } from '../server/app.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { PlatformSettingsRepository } from '../server/core/settingsRepo.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { EtlExecutor } from '../server/etl/etlExecutor.ts';
+import { compileExpression, evaluateAst } from '../server/etl/expressionParser.ts';
+import { registerV1Routes } from '../server/routes.ts';
+import { TasksService } from '../server/tasks/tasksService.ts';
 
 describe('Phase 8 · Declarative ETL Pipeline', () => {
   let tmpDir: string;

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { OwnerScopedRepository } from '../repositories/base.js';
+import { OwnerScopedRepository } from '../repositories/base.ts';
 
 export interface UploadedFileRow {
   id: string;

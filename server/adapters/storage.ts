@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getSettings } from '../core/config.js';
-import { AppError } from '../core/errors.js';
+import { getSettings } from '../core/config.ts';
+import { AppError } from '../core/errors.ts';
 
 export interface StoredObjectMeta {
   storageKey: string;

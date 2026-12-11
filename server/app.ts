@@ -2,12 +2,12 @@ import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getSettings } from './core/config.js';
-import { correlationMiddleware, getCorrelationId } from './core/correlation.js';
-import { AppError, type ErrorEnvelope } from './core/errors.js';
-import { logger, registerSecretForRedaction } from './core/logger.js';
-import { recordHttpMetric } from './core/metrics.js';
-import { getAppDb } from './db/database.js';
+import { getSettings } from './core/config.ts';
+import { correlationMiddleware, getCorrelationId } from './core/correlation.ts';
+import { AppError, type ErrorEnvelope } from './core/errors.ts';
+import { logger, registerSecretForRedaction } from './core/logger.ts';
+import { recordHttpMetric } from './core/metrics.ts';
+import { getAppDb } from './db/database.ts';
 
 export interface AppRouterRegistrar {
   (v1: express.Router): void;
@@ -16,6 +16,7 @@ export interface AppRouterRegistrar {
 export function createApiApp(registerV1Routes?: AppRouterRegistrar): express.Express {
   const settings = getSettings();
   registerSecretForRedaction(settings.geminiApiKey);
+  registerSecretForRedaction(settings.resendApiKey);
   registerSecretForRedaction(settings.jwtSigningSecret);
   registerSecretForRedaction(settings.keyEncryptionSecret);
   registerSecretForRedaction(settings.previousKeyEncryptionSecret);

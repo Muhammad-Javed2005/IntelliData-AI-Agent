@@ -1,17 +1,17 @@
 import { EventEmitter } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
-import { AuthRepository } from '../auth/authRepo.js';
-import { AppError } from '../core/errors.js';
-import { withResourceLock } from '../core/locks.js';
-import { PlatformSettingsRepository } from '../core/settingsRepo.js';
-import { logger } from '../core/logger.js';
+import { AuthRepository } from '../auth/authRepo.ts';
+import { AppError } from '../core/errors.ts';
+import { withResourceLock } from '../core/locks.ts';
+import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import { logger } from '../core/logger.ts';
 import {
   TERMINAL_STATUSES,
   TasksRepository,
   type TaskEventRow,
   type TaskRow,
   type TaskStatus,
-} from './tasksRepo.js';
+} from './tasksRepo.ts';
 
 export interface TaskRunContext {
   taskId: string;

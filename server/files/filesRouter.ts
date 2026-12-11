@@ -1,13 +1,13 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { resolveSafeStoragePath, verifyExpiringDownloadToken } from '../adapters/storage.js';
-import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.js';
-import { AppError } from '../core/errors.js';
-import { rateLimitMiddleware } from '../core/rateLimit.js';
-import { getAppDb } from '../db/database.js';
-import { FilesRepository } from './filesRepo.js';
-import { FilesService } from './filesService.js';
+import { resolveSafeStoragePath, verifyExpiringDownloadToken } from '../adapters/storage.ts';
+import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.ts';
+import { AppError } from '../core/errors.ts';
+import { rateLimitMiddleware } from '../core/rateLimit.ts';
+import { getAppDb } from '../db/database.ts';
+import { FilesRepository } from './filesRepo.ts';
+import { FilesService } from './filesService.ts';
 
 export function createUploadsRouter(): express.Router {
   const router = express.Router();

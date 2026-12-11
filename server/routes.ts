@@ -1,13 +1,13 @@
 import type express from 'express';
-import { createAdminRouter } from './admin/adminRouter.js';
-import { createAuthRouter, createUsersRouter } from './auth/authRouter.js';
-import { createChatsRouter } from './chats/chatsRouter.js';
-import { createConnectionsRouter } from './connections/connectionsRouter.js';
-import { createDatasetsRouter, createFilesRouter, createUploadsRouter } from './files/filesRouter.js';
-import { createConsentsRouter } from './llm/consentsRouter.js';
-import { createResultsRouter } from './results/resultsRouter.js';
-import { createProposalsRouter } from './sqlops/sqlRouter.js';
-import { createTasksRouter } from './tasks/tasksRouter.js';
+import { createAdminRouter } from './admin/adminRouter.ts';
+import { createAuthRouter, createUsersRouter } from './auth/authRouter.ts';
+import { createChatsRouter } from './chats/chatsRouter.ts';
+import { createConnectionsRouter } from './connections/connectionsRouter.ts';
+import { createDatasetsRouter, createFilesRouter, createUploadsRouter } from './files/filesRouter.ts';
+import { createConsentsRouter } from './llm/consentsRouter.ts';
+import { createResultsRouter } from './results/resultsRouter.ts';
+import { createProposalsRouter } from './sqlops/sqlRouter.ts';
+import { createTasksRouter } from './tasks/tasksRouter.ts';
 
 export function registerV1Routes(v1: express.Router): void {
   v1.use('/auth', createAuthRouter());

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { AppError } from '../core/errors.js';
+import { AppError } from '../core/errors.ts';
 
 /**
  * OwnerScopedRepository enforces mandatory tenant/owner isolation (FR-094, TRD §4.1).

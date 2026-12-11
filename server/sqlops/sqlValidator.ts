@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import pkg from 'node-sql-parser';
-import { AppError } from '../core/errors.js';
-import type { DbEngineType, SchemaObject } from '../../src/types/api.js';
+import { AppError } from '../core/errors.ts';
+import type { DbEngineType, SchemaObject } from '../../src/types/api.ts';
 
 const { Parser } = pkg;
 

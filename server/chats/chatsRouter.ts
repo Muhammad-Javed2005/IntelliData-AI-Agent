@@ -1,12 +1,12 @@
 import express from 'express';
 import { z } from 'zod';
-import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.js';
-import { getCorrelationId } from '../core/correlation.js';
-import { AppError } from '../core/errors.js';
-import { rateLimitMiddleware } from '../core/rateLimit.js';
-import { getAppDb } from '../db/database.js';
-import { ChatsRepository, type ChatMessageRow } from './chatsRepo.js';
-import { ChatsService } from './chatsService.js';
+import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.ts';
+import { getCorrelationId } from '../core/correlation.ts';
+import { AppError } from '../core/errors.ts';
+import { rateLimitMiddleware } from '../core/rateLimit.ts';
+import { getAppDb } from '../db/database.ts';
+import { ChatsRepository, type ChatMessageRow } from './chatsRepo.ts';
+import { ChatsService } from './chatsService.ts';
 
 const CreateChatSchema = z.object({
   title: z.string().trim().min(1).max(120).default('New Analysis'),

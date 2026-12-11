@@ -1,10 +1,10 @@
 import express from 'express';
-import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.js';
-import { AppError } from '../core/errors.js';
-import { PlatformSettingsRepository } from '../core/settingsRepo.js';
-import { getAppDb } from '../db/database.js';
-import type { TaskRow } from './tasksRepo.js';
-import { subscribeToTaskEvents, TasksService } from './tasksService.js';
+import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.ts';
+import { AppError } from '../core/errors.ts';
+import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import { getAppDb } from '../db/database.ts';
+import type { TaskRow } from './tasksRepo.ts';
+import { subscribeToTaskEvents, TasksService } from './tasksService.ts';
 
 function serializeTask(task: TaskRow) {
   return {

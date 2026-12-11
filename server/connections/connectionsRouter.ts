@@ -1,10 +1,10 @@
 import express, { type NextFunction, type Response } from 'express';
 import { z } from 'zod';
-import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.js';
-import { AppError } from '../core/errors.js';
-import { rateLimitMiddleware } from '../core/rateLimit.js';
-import { getAppDb } from '../db/database.js';
-import { ConnectionsService } from './connectionsService.js';
+import { requireAuth, requireVerified, type AuthenticatedRequest } from '../auth/middleware.ts';
+import { AppError } from '../core/errors.ts';
+import { rateLimitMiddleware } from '../core/rateLimit.ts';
+import { getAppDb } from '../db/database.ts';
+import { ConnectionsService } from './connectionsService.ts';
 
 const DbTypeSchema = z.enum(['postgresql', 'mysql', 'mssql', 'sqlite']);
 

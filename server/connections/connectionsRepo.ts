@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { OwnerScopedRepository } from '../repositories/base.js';
-import type { DbEngineType, ConnectionStatus, SchemaObject } from '../../src/types/api.js';
+import { OwnerScopedRepository } from '../repositories/base.ts';
+import type { DbEngineType, ConnectionStatus, SchemaObject } from '../../src/types/api.ts';
 
 export interface DbConnectionRow {
   id: string;

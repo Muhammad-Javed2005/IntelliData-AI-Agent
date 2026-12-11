@@ -3,17 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { createApiApp } from '../server/app.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { formatLogEntry, registerSecretForRedaction } from '../server/core/logger.js';
+import { createApiApp } from '../server/app.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { formatLogEntry, registerSecretForRedaction } from '../server/core/logger.ts';
 import {
   buildOwnerFileKey,
   createExpiringDownloadToken,
   resolveSafeStoragePath,
   verifyExpiringDownloadToken,
   writeObjectBuffer,
-} from '../server/adapters/storage.js';
+} from '../server/adapters/storage.ts';
 
 describe('Phase 1 · Platform Foundation', () => {
   let tmpDir: string;

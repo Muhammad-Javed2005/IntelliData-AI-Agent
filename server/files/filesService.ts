@@ -7,12 +7,12 @@ import {
   createExpiringDownloadToken,
   deleteObject,
   resolveSafeStoragePath,
-} from '../adapters/storage.js';
-import { AuditRepository } from '../audit/auditRepo.js';
-import { AppError } from '../core/errors.js';
-import { PlatformSettingsRepository } from '../core/settingsRepo.js';
-import { FilesRepository } from './filesRepo.js';
-import { profileCsvFile, profileJsonFile, profileXlsxFile } from './profiler.js';
+} from '../adapters/storage.ts';
+import { AuditRepository } from '../audit/auditRepo.ts';
+import { AppError } from '../core/errors.ts';
+import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import { FilesRepository } from './filesRepo.ts';
+import { profileCsvFile, profileJsonFile, profileXlsxFile } from './profiler.ts';
 
 const ALLOWED_EXTENSIONS = new Set(['.csv', '.json', '.xlsx', '.db', '.sqlite']);
 

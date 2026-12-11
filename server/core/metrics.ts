@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { getCircuitBreakerSnapshot } from '../llm/llmGateway.js';
+import { getCircuitBreakerSnapshot } from '../llm/llmGateway.ts';
 
 interface LatencyRing {
   samples: number[];

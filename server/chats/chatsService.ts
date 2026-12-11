@@ -1,17 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { selectDatasetContext } from '../agents/contextSelector.js';
-import { AgentOrchestrator } from '../agents/orchestrator.js';
-import { PROMPT_VERSIONS } from '../agents/prompts.js';
-import { AppError } from '../core/errors.js';
-import { EtlExecutor } from '../etl/etlExecutor.js';
-import { ETL_PLAN_JSON_SCHEMA, TransformPlanSchema } from '../etl/transformIr.js';
-import { AI_PROCESSING_SCOPE, ConsentsRepository } from '../llm/consentsRepo.js';
-import type { LlmTransport } from '../llm/llmGateway.js';
-import { LlmRegistryRepository } from '../llm/llmRegistryRepo.js';
-import { SqlExecutor } from '../sqlops/sqlExecutor.js';
-import { TasksRepository } from '../tasks/tasksRepo.js';
-import { TasksService } from '../tasks/tasksService.js';
-import { ChatsRepository } from './chatsRepo.js';
+import { selectDatasetContext } from '../agents/contextSelector.ts';
+import { AgentOrchestrator } from '../agents/orchestrator.ts';
+import { PROMPT_VERSIONS } from '../agents/prompts.ts';
+import { AppError } from '../core/errors.ts';
+import { EtlExecutor } from '../etl/etlExecutor.ts';
+import { ETL_PLAN_JSON_SCHEMA, TransformPlanSchema } from '../etl/transformIr.ts';
+import { AI_PROCESSING_SCOPE, ConsentsRepository } from '../llm/consentsRepo.ts';
+import type { LlmTransport } from '../llm/llmGateway.ts';
+import { LlmRegistryRepository } from '../llm/llmRegistryRepo.ts';
+import { SqlExecutor } from '../sqlops/sqlExecutor.ts';
+import { TasksRepository } from '../tasks/tasksRepo.ts';
+import { TasksService } from '../tasks/tasksService.ts';
+import { ChatsRepository } from './chatsRepo.ts';
 
 export class ChatsService {
   private readonly db: DatabaseSync;

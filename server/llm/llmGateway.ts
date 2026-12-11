@@ -1,14 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ZodType } from 'zod';
-import { getSettings } from '../core/config.js';
-import { AppError } from '../core/errors.js';
-import { AI_PROCESSING_SCOPE, ConsentsRepository } from './consentsRepo.js';
+import { getSettings } from '../core/config.ts';
+import { AppError } from '../core/errors.ts';
+import { AI_PROCESSING_SCOPE, ConsentsRepository } from './consentsRepo.ts';
 import {
   LlmRegistryRepository,
   type LlmTaskClass,
   type ResolvedModelCandidate,
-} from './llmRegistryRepo.js';
+} from './llmRegistryRepo.ts';
 
 export interface LlmTransportRequest {
   provider: ResolvedModelCandidate['provider'];

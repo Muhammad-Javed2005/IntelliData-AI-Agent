@@ -4,15 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { z } from 'zod';
-import { createApiApp } from '../server/app.js';
-import { resetSettingsCache } from '../server/core/config.js';
-import { AppError } from '../server/core/errors.js';
-import { clearRateLimits } from '../server/core/rateLimit.js';
-import { closeAppDb, getAppDb } from '../server/db/database.js';
-import { LlmGateway, resetLlmCircuitBreakers } from '../server/llm/llmGateway.js';
-import { LlmRegistryRepository } from '../server/llm/llmRegistryRepo.js';
-import { registerV1Routes } from '../server/routes.js';
-import { TasksService } from '../server/tasks/tasksService.js';
+import { createApiApp } from '../server/app.ts';
+import { resetSettingsCache } from '../server/core/config.ts';
+import { AppError } from '../server/core/errors.ts';
+import { clearRateLimits } from '../server/core/rateLimit.ts';
+import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { LlmGateway, resetLlmCircuitBreakers } from '../server/llm/llmGateway.ts';
+import { LlmRegistryRepository } from '../server/llm/llmRegistryRepo.ts';
+import { registerV1Routes } from '../server/routes.ts';
+import { TasksService } from '../server/tasks/tasksService.ts';
 
 describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
   let tmpDir: string;

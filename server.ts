@@ -3,12 +3,12 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApiApp } from './server/app.js';
-import { getSettings } from './server/core/config.js';
-import { logger } from './server/core/logger.js';
-import { getAppDb } from './server/db/database.js';
-import { sweepExpiredResources } from './server/files/retention.js';
-import { registerV1Routes } from './server/routes.js';
+import { createApiApp } from './server/app.ts';
+import { getSettings } from './server/core/config.ts';
+import { logger } from './server/core/logger.ts';
+import { getAppDb } from './server/db/database.ts';
+import { sweepExpiredResources } from './server/files/retention.ts';
+import { registerV1Routes } from './server/routes.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,21 +17,6 @@ async function startServer() {
   const app = createApiApp((v1) => {
     registerV1Routes(v1);
   });
-
-  // Initial & periodic retention sweep
-  try {
-    sweepExpiredResources(getAppDb());
-  } catch (err) {
-    logger.warn('initial_retention_sweep_failed', { error: String(err) });
-  }
-  const sweepTimer = setInterval(() => {
-    try {
-      sweepExpiredResources(getAppDb());
-    } catch (err) {
-      logger.warn('periodic_retention_sweep_failed', { error: String(err) });
-    }
-  }, 5 * 60_000);
-  sweepTimer.unref();
 
   if (settings.nodeEnv !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -58,7 +43,24 @@ async function startServer() {
       port: settings.port,
       nodeEnv: settings.nodeEnv,
     });
+
+    setImmediate(() => {
+      try {
+        sweepExpiredResources(getAppDb());
+      } catch (err) {
+        logger.warn('initial_retention_sweep_failed', { error: String(err) });
+      }
+    });
   });
+
+  const sweepTimer = setInterval(() => {
+    try {
+      sweepExpiredResources(getAppDb());
+    } catch (err) {
+      logger.warn('periodic_retention_sweep_failed', { error: String(err) });
+    }
+  }, 5 * 60_000);
+  sweepTimer.unref();
 }
 
 startServer().catch((err) => {

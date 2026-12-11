@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { SignJWT, jwtVerify } from 'jose';
-import { getSettings } from '../core/config.js';
-import { AppError } from '../core/errors.js';
+import { getSettings } from '../core/config.ts';
+import { AppError } from '../core/errors.ts';
 
 const ISSUER = 'intellidata-ai';
 const AUDIENCE = 'intellidata-web';

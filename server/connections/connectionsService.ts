@@ -1,15 +1,15 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.js';
-import { AuditRepository } from '../audit/auditRepo.js';
-import { AppError } from '../core/errors.js';
-import { withResourceLock } from '../core/locks.js';
-import { ensureSampleSqliteDb } from '../fixtures/sampleDb.js';
-import type { DbEngineType, SchemaObject, SchemaSnapshot } from '../../src/types/api.js';
-import { getDbAdapter, type ConnectionRuntimeTarget } from './adapters.js';
-import { decryptSecretEnvelope, encryptSecretEnvelope } from './cryptoEnvelope.js';
-import { ConnectionsRepository, type DbConnectionRow, type SchemaSnapshotRow } from './connectionsRepo.js';
+import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.ts';
+import { AuditRepository } from '../audit/auditRepo.ts';
+import { AppError } from '../core/errors.ts';
+import { withResourceLock } from '../core/locks.ts';
+import { ensureSampleSqliteDb } from '../fixtures/sampleDb.ts';
+import type { DbEngineType, SchemaObject, SchemaSnapshot } from '../../src/types/api.ts';
+import { getDbAdapter, type ConnectionRuntimeTarget } from './adapters.ts';
+import { decryptSecretEnvelope, encryptSecretEnvelope } from './cryptoEnvelope.ts';
+import { ConnectionsRepository, type DbConnectionRow, type SchemaSnapshotRow } from './connectionsRepo.ts';
 
 function maskHost(host: string, dbType: DbEngineType): string {
   if (dbType === 'sqlite') return 'owner-isolated-storage';

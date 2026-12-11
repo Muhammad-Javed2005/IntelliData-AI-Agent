@@ -2,9 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.js';
-import { AppError } from '../core/errors.js';
-import { OwnerScopedRepository } from '../repositories/base.js';
+import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.ts';
+import { AppError } from '../core/errors.ts';
+import { OwnerScopedRepository } from '../repositories/base.ts';
 
 export interface SqlProposalRow {
   id: string;
