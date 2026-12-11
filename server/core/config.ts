@@ -39,29 +39,44 @@ export function getSettings(overrides?: Partial<AppSettings>): AppSettings {
   const normalizedAppUrl =
     rawAppUrl && /^https?:\/\//i.test(rawAppUrl.trim()) ? rawAppUrl.trim() : 'http://localhost:3000';
 
+  const rawEnv = overrides?.nodeEnv ?? process.env.NODE_ENV?.trim().toLowerCase();
+  const normalizedNodeEnv: 'development' | 'production' | 'test' =
+    rawEnv === 'production' || rawEnv === 'test' || rawEnv === 'development'
+      ? rawEnv
+      : 'development';
+
+  const rawPort = overrides?.port ?? process.env.PORT?.trim();
+  const parsedPort = rawPort !== undefined && rawPort !== '' ? Number(rawPort) : 3000;
+  const normalizedPort =
+    Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 3000;
+
+  const rawJwtSecret = overrides?.jwtSigningSecret ?? process.env.JWT_SIGNING_SECRET?.trim();
+  const rawKekSecret = overrides?.keyEncryptionSecret ?? process.env.KEY_ENCRYPTION_SECRET?.trim();
+  const rawPrevKekSecret =
+    overrides?.previousKeyEncryptionSecret ?? process.env.PREVIOUS_KEY_ENCRYPTION_SECRET?.trim();
+  const rawDataDir = overrides?.dataDir ?? process.env.DATA_DIR?.trim();
+
   const raw = {
-    port: overrides?.port ?? process.env.PORT ?? 3000,
-    nodeEnv: overrides?.nodeEnv ?? (process.env.NODE_ENV as 'development' | 'production' | 'test' | undefined) ?? 'development',
+    port: normalizedPort,
+    nodeEnv: normalizedNodeEnv,
     appUrl: normalizedAppUrl,
-    dataDir: overrides?.dataDir ?? process.env.DATA_DIR ?? path.resolve(process.cwd(), 'data'),
-    geminiApiKey: overrides?.geminiApiKey ?? (process.env.GEMINI_API_KEY || undefined),
+    dataDir: rawDataDir || path.resolve(process.cwd(), 'data'),
+    geminiApiKey: overrides?.geminiApiKey ?? (process.env.GEMINI_API_KEY?.trim() || undefined),
     resendApiKey: overrides?.resendApiKey ?? (process.env.RESEND_API_KEY?.trim() || undefined),
     emailFrom: overrides?.emailFrom ?? (process.env.EMAIL_FROM?.trim() || undefined),
-    jwtSigningSecret: overrides?.jwtSigningSecret ?? process.env.JWT_SIGNING_SECRET ?? EPHEMERAL_JWT_SECRET,
-    jwtKeyId: overrides?.jwtKeyId ?? process.env.JWT_KEY_ID ?? 'key-v1',
-    previousJwtSigningSecret: overrides?.previousJwtSigningSecret ?? process.env.PREVIOUS_JWT_SIGNING_SECRET,
+    jwtSigningSecret:
+      rawJwtSecret && rawJwtSecret.length >= 16 ? rawJwtSecret : EPHEMERAL_JWT_SECRET,
+    jwtKeyId: overrides?.jwtKeyId ?? (process.env.JWT_KEY_ID?.trim() || 'key-v1'),
+    previousJwtSigningSecret:
+      overrides?.previousJwtSigningSecret ??
+      (process.env.PREVIOUS_JWT_SIGNING_SECRET?.trim() || undefined),
     keyEncryptionSecret:
-      overrides?.keyEncryptionSecret ??
-      (process.env.KEY_ENCRYPTION_SECRET && process.env.KEY_ENCRYPTION_SECRET.length >= 16
-        ? process.env.KEY_ENCRYPTION_SECRET
-        : EPHEMERAL_KEK_SECRET),
-    keyEncryptionKeyId: overrides?.keyEncryptionKeyId ?? process.env.KEY_ENCRYPTION_KEY_ID ?? 'kek-v1',
+      rawKekSecret && rawKekSecret.length >= 16 ? rawKekSecret : EPHEMERAL_KEK_SECRET,
+    keyEncryptionKeyId:
+      overrides?.keyEncryptionKeyId ?? (process.env.KEY_ENCRYPTION_KEY_ID?.trim() || 'kek-v1'),
     previousKeyEncryptionSecret:
-      overrides?.previousKeyEncryptionSecret ??
-      (process.env.PREVIOUS_KEY_ENCRYPTION_SECRET && process.env.PREVIOUS_KEY_ENCRYPTION_SECRET.length >= 16
-        ? process.env.PREVIOUS_KEY_ENCRYPTION_SECRET
-        : undefined),
-    adminPasscode: overrides?.adminPasscode ?? (process.env.ADMIN_PASSCODE || undefined),
+      rawPrevKekSecret && rawPrevKekSecret.length >= 16 ? rawPrevKekSecret : undefined,
+    adminPasscode: overrides?.adminPasscode ?? (process.env.ADMIN_PASSCODE?.trim() || undefined),
   };
 
   const parsed = SettingsSchema.safeParse(raw);

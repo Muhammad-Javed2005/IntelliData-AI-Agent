@@ -12,30 +12,43 @@ import { registerV1Routes } from './server/routes.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+function mountStaticFrontend(app: express.Express, distDir: string): void {
+  app.use(express.static(distDir));
+  app.get('*', (_req, res) => {
+    const indexHtml = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexHtml)) {
+      res.sendFile(indexHtml);
+    } else {
+      res.status(404).send('Build output not found.');
+    }
+  });
+}
+
 async function startServer() {
   const settings = getSettings();
   const app = createApiApp((v1) => {
     registerV1Routes(v1);
   });
 
-  if (settings.nodeEnv !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
+  const distDir = path.resolve(__dirname, 'dist');
+  const explicitDevMode = process.env.NODE_ENV === 'development';
+
+  if (explicitDevMode) {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch (err) {
+      logger.warn('vite_dev_middleware_unavailable_serving_dist', {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      mountStaticFrontend(app, distDir);
+    }
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      const indexHtml = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
-      } else {
-        res.status(404).send('Build output not found.');
-      }
-    });
+    mountStaticFrontend(app, distDir);
   }
 
   app.listen(settings.port, '0.0.0.0', () => {
@@ -48,7 +61,7 @@ async function startServer() {
       try {
         sweepExpiredResources(getAppDb());
       } catch (err) {
-        logger.warn('initial_retention_sweep_failed', { error: String(err) });
+        logger.warn('initial_retention_sweep_failed', { reason: String(err) });
       }
     });
   });
@@ -57,7 +70,7 @@ async function startServer() {
     try {
       sweepExpiredResources(getAppDb());
     } catch (err) {
-      logger.warn('periodic_retention_sweep_failed', { error: String(err) });
+      logger.warn('periodic_retention_sweep_failed', { reason: String(err) });
     }
   }, 5 * 60_000);
   sweepTimer.unref();
