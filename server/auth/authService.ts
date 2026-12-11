@@ -1,0 +1,522 @@
+import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { EmailAdapter } from '../adapters/email.js';
+import { AuditRepository } from '../audit/auditRepo.js';
+import { getSettings } from '../core/config.js';
+import { AppError } from '../core/errors.js';
+import { PlatformSettingsRepository } from '../core/settingsRepo.js';
+import { AuthRepository, type UserRow } from './authRepo.js';
+import { dummyPasswordWork, hashPassword, validatePasswordPolicy, verifyPassword } from './passwords.js';
+import { generateOpaqueToken, hashOpaqueToken, signAccessToken } from './tokens.js';
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
+const RESET_TTL_MS = 60 * 60 * 1000;
+
+export function serializeUser(user: UserRow) {
+  return {
+    id: user.id,
+    email: user.email_normalized,
+    display_name: user.display_name,
+    role: user.role,
+    status: user.status,
+    email_verified: Boolean(user.email_verified_at),
+    email_verified_at: user.email_verified_at,
+    created_at: user.created_at,
+  };
+}
+
+export function normalizeEmail(email: string): string {
+  const normalized = (email || '').trim().toLowerCase();
+  if (!EMAIL_REGEX.test(normalized) || normalized.length > 254) {
+    throw new AppError({
+      code: 'validation.invalid_field',
+      field: 'email',
+      message: 'Please enter a valid email address.',
+      statusCode: 400,
+    });
+  }
+  return normalized;
+}
+
+export class AuthService {
+  private readonly db: DatabaseSync;
+  private readonly repo: AuthRepository;
+  private readonly audit: AuditRepository;
+  private readonly emailAdapter: EmailAdapter;
+  private readonly settingsRepo: PlatformSettingsRepository;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+    this.repo = new AuthRepository(db);
+    this.audit = new AuditRepository(db);
+    this.emailAdapter = new EmailAdapter(db);
+    this.settingsRepo = new PlatformSettingsRepository(db);
+  }
+
+  private getMinPasswordLen(): number {
+    return this.settingsRepo.get<number>('min_password_length', 12);
+  }
+
+  private sendVerificationEmail(user: UserRow): void {
+    const rawToken = generateOpaqueToken();
+    const tokenHash = hashOpaqueToken(rawToken);
+    const expiresAt = new Date(Date.now() + VERIFY_TTL_MS).toISOString();
+    this.repo.invalidateEmailTokens(user.id, 'verify_email');
+    this.repo.createEmailToken({
+      userId: user.id,
+      purpose: 'verify_email',
+      tokenHash,
+      expiresAt,
+    });
+    const appUrl = getSettings().appUrl.replace(/\/+$/, '');
+    const actionUrl = `${appUrl}/verify-email?token=${encodeURIComponent(rawToken)}`;
+    this.emailAdapter.sendTransactionalEmail({
+      to: user.email_normalized,
+      subject: 'Verify your IntelliData-AI email address',
+      bodyText: `Verify your IntelliData-AI account by visiting: ${actionUrl} (expires in 24 hours).`,
+      actionUrl,
+      purpose: 'verify_email',
+    });
+  }
+
+  async register(input: { email: string; password: string; displayName?: string }) {
+    const email = normalizeEmail(input.email);
+    validatePasswordPolicy(input.password, this.getMinPasswordLen());
+
+    const existing = this.repo.findUserByEmail(email);
+    if (existing) {
+      throw new AppError({
+        code: 'validation.invalid_field',
+        field: 'email',
+        message: 'An account with this email address cannot be registered.',
+        statusCode: 400,
+      });
+    }
+
+    const passwordHash = await hashPassword(input.password);
+    const user = this.repo.createUser({
+      id: crypto.randomUUID(),
+      emailNormalized: email,
+      displayName: (input.displayName || email.split('@')[0]).trim().slice(0, 80),
+      passwordHash,
+      role: 'user',
+      emailVerifiedAt: null,
+    });
+
+    this.sendVerificationEmail(user);
+    this.audit.record({
+      actorId: user.id,
+      action: 'auth.register',
+      resourceType: 'user',
+      resourceId: user.id,
+      outcome: 'success',
+    });
+
+    return {
+      message: 'Account created. Please check your email for a verification link.',
+      user: serializeUser(user),
+    };
+  }
+
+  verifyEmail(rawToken: string): { message: string } {
+    if (!rawToken || rawToken.length < 16) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Verification token is invalid or expired.',
+        statusCode: 400,
+      });
+    }
+    const tokenHash = hashOpaqueToken(rawToken);
+    const consumed = this.repo.consumeEmailToken(tokenHash, 'verify_email');
+    if (!consumed) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Verification link is invalid, expired, or already used.',
+        statusCode: 400,
+      });
+    }
+
+    this.repo.markEmailVerified(consumed.user_id);
+    this.audit.record({
+      actorId: consumed.user_id,
+      action: 'auth.verify_email',
+      resourceType: 'user',
+      resourceId: consumed.user_id,
+      outcome: 'success',
+    });
+    return { message: 'Email address verified. You may now sign in.' };
+  }
+
+  async resendVerification(rawEmail: string): Promise<{ message: string }> {
+    const email = normalizeEmail(rawEmail);
+    const user = this.repo.findUserByEmail(email);
+    if (!user || user.status !== 'active' || user.email_verified_at) {
+      // Uniform timing & response (ER-003)
+      await dummyPasswordWork();
+    } else {
+      this.sendVerificationEmail(user);
+      this.audit.record({
+        actorId: user.id,
+        action: 'auth.resend_verification',
+        resourceType: 'user',
+        resourceId: user.id,
+        outcome: 'success',
+      });
+    }
+    return {
+      message: 'If an eligible unverified account exists for that email, a verification link has been sent.',
+    };
+  }
+
+  async login(input: { email: string; password: string }) {
+    const email = normalizeEmail(input.email);
+    const user = this.repo.findUserByEmail(email);
+    if (!user || user.status !== 'active') {
+      await dummyPasswordWork();
+      this.audit.record({
+        actorId: user?.id ?? null,
+        action: 'auth.login',
+        resourceType: 'user',
+        resourceId: user?.id ?? null,
+        outcome: 'failure',
+      });
+      throw new AppError({
+        code: 'auth.invalid_credentials',
+        message: 'Invalid email or password.',
+        statusCode: 401,
+      });
+    }
+
+    const ok = await verifyPassword(input.password, user.password_hash);
+    if (!ok) {
+      this.audit.record({
+        actorId: user.id,
+        action: 'auth.login',
+        resourceType: 'user',
+        resourceId: user.id,
+        outcome: 'failure',
+      });
+      throw new AppError({
+        code: 'auth.invalid_credentials',
+        message: 'Invalid email or password.',
+        statusCode: 401,
+      });
+    }
+
+    const accessToken = await signAccessToken({
+      sub: user.id,
+      role: user.role,
+      status: user.status,
+    });
+    const rawRefresh = generateOpaqueToken();
+    const familyId = crypto.randomUUID();
+    this.repo.createRefreshToken({
+      id: crypto.randomUUID(),
+      userId: user.id,
+      familyId,
+      tokenHash: hashOpaqueToken(rawRefresh),
+      expiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
+    });
+
+    this.audit.record({
+      actorId: user.id,
+      action: 'auth.login',
+      resourceType: 'user',
+      resourceId: user.id,
+      outcome: 'success',
+    });
+
+    return {
+      access_token: accessToken,
+      refresh_token: rawRefresh,
+      user: serializeUser(user),
+    };
+  }
+
+  async refresh(rawRefresh: string | undefined) {
+    if (!rawRefresh) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Refresh token missing.',
+        statusCode: 401,
+      });
+    }
+    const existing = this.repo.findRefreshTokenByHash(hashOpaqueToken(rawRefresh));
+    if (!existing) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Invalid refresh session.',
+        statusCode: 401,
+      });
+    }
+
+    // Reuse detection: if a rotated/revoked token is re-used, revoke the entire token family!
+    if (existing.revoked_at) {
+      this.repo.revokeRefreshFamily(existing.family_id);
+      this.audit.record({
+        actorId: existing.user_id,
+        action: 'auth.refresh_reuse_detected',
+        resourceType: 'refresh_family',
+        resourceId: existing.family_id,
+        outcome: 'blocked',
+      });
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Session revoked due to token reuse. Please sign in again.',
+        statusCode: 401,
+      });
+    }
+
+    if (new Date(existing.expires_at).getTime() <= Date.now()) {
+      throw new AppError({
+        code: 'auth.token_expired',
+        message: 'Session expired. Please sign in again.',
+        statusCode: 401,
+      });
+    }
+
+    const user = this.repo.findUserById(existing.user_id);
+    if (!user || user.status !== 'active') {
+      this.repo.revokeRefreshFamily(existing.family_id);
+      throw new AppError({
+        code: 'auth.forbidden',
+        message: 'Account is suspended or deactivated.',
+        statusCode: 403,
+      });
+    }
+
+    const newRefresh = generateOpaqueToken();
+    const newId = crypto.randomUUID();
+    this.db.exec('BEGIN;');
+    try {
+      this.repo.createRefreshToken({
+        id: newId,
+        userId: user.id,
+        familyId: existing.family_id,
+        tokenHash: hashOpaqueToken(newRefresh),
+        expiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
+      });
+      this.repo.rotateRefreshToken(existing.id, newId);
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+
+    const accessToken = await signAccessToken({
+      sub: user.id,
+      role: user.role,
+      status: user.status,
+    });
+
+    return {
+      access_token: accessToken,
+      refresh_token: newRefresh,
+      user: serializeUser(user),
+    };
+  }
+
+  logout(rawRefresh: string | undefined, actorId?: string): void {
+    if (rawRefresh) {
+      const existing = this.repo.findRefreshTokenByHash(hashOpaqueToken(rawRefresh));
+      if (existing) {
+        this.repo.revokeRefreshFamily(existing.family_id);
+        this.audit.record({
+          actorId: actorId ?? existing.user_id,
+          action: 'auth.logout',
+          resourceType: 'refresh_family',
+          resourceId: existing.family_id,
+          outcome: 'success',
+        });
+      }
+    }
+  }
+
+  async requestPasswordReset(rawEmail: string): Promise<{ message: string }> {
+    const email = normalizeEmail(rawEmail);
+    const user = this.repo.findUserByEmail(email);
+    if (!user || user.status !== 'active') {
+      await dummyPasswordWork();
+    } else {
+      const rawToken = generateOpaqueToken();
+      const expiresAt = new Date(Date.now() + RESET_TTL_MS).toISOString();
+      this.repo.invalidateEmailTokens(user.id, 'reset_password');
+      this.repo.createEmailToken({
+        userId: user.id,
+        purpose: 'reset_password',
+        tokenHash: hashOpaqueToken(rawToken),
+        expiresAt,
+      });
+      const appUrl = getSettings().appUrl.replace(/\/+$/, '');
+      const actionUrl = `${appUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+      this.emailAdapter.sendTransactionalEmail({
+        to: user.email_normalized,
+        subject: 'Reset your IntelliData-AI password',
+        bodyText: `Reset your password by visiting: ${actionUrl} (expires in 1 hour).`,
+        actionUrl,
+        purpose: 'reset_password',
+      });
+      this.audit.record({
+        actorId: user.id,
+        action: 'auth.password_reset_request',
+        resourceType: 'user',
+        resourceId: user.id,
+        outcome: 'success',
+      });
+    }
+    return {
+      message: 'If an eligible account exists for that email, a password reset link has been sent.',
+    };
+  }
+
+  async confirmPasswordReset(input: { token: string; newPassword: string }): Promise<{ message: string }> {
+    validatePasswordPolicy(input.newPassword, this.getMinPasswordLen());
+    if (!input.token || input.token.length < 16) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Password reset token is invalid or expired.',
+        statusCode: 400,
+      });
+    }
+    const consumed = this.repo.consumeEmailToken(hashOpaqueToken(input.token), 'reset_password');
+    if (!consumed) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Password reset token is invalid, expired, or already used.',
+        statusCode: 400,
+      });
+    }
+
+    const newHash = await hashPassword(input.newPassword);
+    this.db.exec('BEGIN;');
+    try {
+      this.repo.updatePasswordHash(consumed.user_id, newHash);
+      this.repo.invalidateEmailTokens(consumed.user_id, 'reset_password');
+      this.repo.revokeAllRefreshTokensForUser(consumed.user_id);
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+
+    this.audit.record({
+      actorId: consumed.user_id,
+      action: 'auth.password_reset_confirm',
+      resourceType: 'user',
+      resourceId: consumed.user_id,
+      outcome: 'success',
+    });
+
+    return {
+      message: 'Password updated. All existing sessions have been signed out.',
+    };
+  }
+
+  async changePassword(input: {
+    userId: string;
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ message: string }> {
+    const user = this.repo.findUserById(input.userId);
+    if (!user) {
+      throw new AppError({ code: 'resource.not_found', message: 'User not found.', statusCode: 404 });
+    }
+    const valid = await verifyPassword(input.currentPassword, user.password_hash);
+    if (!valid) {
+      throw new AppError({
+        code: 'auth.invalid_credentials',
+        field: 'current_password',
+        message: 'Current password is incorrect.',
+        statusCode: 401,
+      });
+    }
+    validatePasswordPolicy(input.newPassword, this.getMinPasswordLen());
+    const newHash = await hashPassword(input.newPassword);
+    this.repo.updatePasswordHash(user.id, newHash);
+    this.repo.revokeAllRefreshTokensForUser(user.id);
+    this.audit.record({
+      actorId: user.id,
+      action: 'auth.change_password',
+      resourceType: 'user',
+      resourceId: user.id,
+      outcome: 'success',
+    });
+    return { message: 'Password updated successfully.' };
+  }
+
+  getAdminBootstrapStatus(): { needs_bootstrap: boolean; passcode_required: boolean } {
+    const adminCount = this.repo.countAdmins();
+    const settings = getSettings();
+    return {
+      needs_bootstrap: adminCount === 0,
+      passcode_required: Boolean(settings.adminPasscode),
+    };
+  }
+
+  async bootstrapAdmin(input: {
+    email: string;
+    password: string;
+    displayName?: string;
+    passcode?: string;
+  }) {
+    const settings = getSettings();
+    const adminCount = this.repo.countAdmins();
+    if (adminCount > 0) {
+      throw new AppError({
+        code: 'auth.forbidden',
+        message: 'Initial administrator account has already been claimed.',
+        statusCode: 403,
+      });
+    }
+    if (settings.adminPasscode) {
+      const provided = input.passcode || '';
+      const a = Buffer.from(provided);
+      const b = Buffer.from(settings.adminPasscode);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        throw new AppError({
+          code: 'auth.invalid_credentials',
+          field: 'passcode',
+          message: 'Invalid administrator setup passcode.',
+          statusCode: 403,
+        });
+      }
+    }
+
+    const email = normalizeEmail(input.email);
+    validatePasswordPolicy(input.password, this.getMinPasswordLen());
+    const existing = this.repo.findUserByEmail(email);
+    if (existing) {
+      throw new AppError({
+        code: 'validation.invalid_field',
+        field: 'email',
+        message: 'An account with this email already exists.',
+        statusCode: 400,
+      });
+    }
+
+    const passwordHash = await hashPassword(input.password);
+    const adminUser = this.repo.createUser({
+      id: crypto.randomUUID(),
+      emailNormalized: email,
+      displayName: (input.displayName || 'Platform Admin').trim().slice(0, 80),
+      passwordHash,
+      role: 'admin',
+      emailVerifiedAt: new Date().toISOString(),
+    });
+
+    this.audit.record({
+      actorId: adminUser.id,
+      action: 'admin.bootstrap_claimed',
+      resourceType: 'user',
+      resourceId: adminUser.id,
+      outcome: 'success',
+    });
+
+    return {
+      message: 'Administrator account claimed and verified.',
+      user: serializeUser(adminUser),
+    };
+  }
+}
