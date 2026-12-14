@@ -56,22 +56,12 @@ async function startServer() {
       port: settings.port,
       nodeEnv: settings.nodeEnv,
     });
-
-    setImmediate(() => {
-      try {
-        sweepExpiredResources(getAppDb());
-      } catch (err) {
-        logger.warn('initial_retention_sweep_failed', { reason: String(err) });
-      }
-    });
   });
 
   const sweepTimer = setInterval(() => {
-    try {
-      sweepExpiredResources(getAppDb());
-    } catch (err) {
+    void sweepExpiredResources(getAppDb()).catch((err) => {
       logger.warn('periodic_retention_sweep_failed', { reason: String(err) });
-    }
+    });
   }, 5 * 60_000);
   sweepTimer.unref();
 }

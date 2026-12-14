@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.ts';
 import { AppError } from '../core/errors.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 import { OwnerScopedRepository } from '../repositories/base.ts';
 
 export interface SqlProposalRow {
@@ -42,11 +42,11 @@ export interface ResultArtifactRow {
 }
 
 export class ProposalsRepository extends OwnerScopedRepository {
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     super(db);
   }
 
-  createProposal(params: {
+  async createProposal(params: {
     ownerId: string;
     taskId: string;
     connectionId: string;
@@ -62,59 +62,61 @@ export class ProposalsRepository extends OwnerScopedRepository {
     snapshotVersion: number;
     ttlSeconds: number;
     status: SqlProposalRow['status'];
-  }): SqlProposalRow {
+  }): Promise<SqlProposalRow> {
     this.requireOwnerId(params.ownerId);
     const id = crypto.randomUUID();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + params.ttlSeconds * 1000).toISOString();
 
-    this.db
-      .prepare(
-        `INSERT INTO sql_proposals
-         (id, owner_id, task_id, connection_id, dialect, sql_text, sql_hash, statement_type,
-          target_objects_json, validation_json, explanation, estimated_rows, risk_level,
-          snapshot_version, expires_at, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        params.ownerId,
-        params.taskId,
-        params.connectionId,
-        params.dialect,
-        params.sqlText,
-        params.sqlHash,
-        params.statementType,
-        JSON.stringify(params.targetObjects),
-        JSON.stringify(params.validation),
-        params.explanation,
-        params.estimatedRows,
-        params.riskLevel,
-        params.snapshotVersion,
-        expiresAt,
-        params.status,
-        now.toISOString()
-      );
+    await this.db.run(
+      `INSERT INTO sql_proposals
+       (id, owner_id, task_id, connection_id, dialect, sql_text, sql_hash, statement_type,
+        target_objects_json, validation_json, explanation, estimated_rows, risk_level,
+        snapshot_version, expires_at, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      params.ownerId,
+      params.taskId,
+      params.connectionId,
+      params.dialect,
+      params.sqlText,
+      params.sqlHash,
+      params.statementType,
+      JSON.stringify(params.targetObjects),
+      JSON.stringify(params.validation),
+      params.explanation,
+      params.estimatedRows,
+      params.riskLevel,
+      params.snapshotVersion,
+      expiresAt,
+      params.status,
+      now.toISOString()
+    );
 
     return this.getForOwner(params.ownerId, id);
   }
 
-  getForOwner(ownerId: string, proposalId: string): SqlProposalRow {
+  async getForOwner(ownerId: string, proposalId: string): Promise<SqlProposalRow> {
     this.requireOwnerId(ownerId);
-    const row = this.db
-      .prepare('SELECT * FROM sql_proposals WHERE id = ? AND owner_id = ?')
-      .get(proposalId, ownerId) as unknown as SqlProposalRow | undefined;
+    const row = await this.db.get<SqlProposalRow>(
+      'SELECT * FROM sql_proposals WHERE id = ? AND owner_id = ?',
+      proposalId,
+      ownerId
+    );
     return this.assertFound(row, 'SQL proposal');
   }
 
-  updateStatus(ownerId: string, proposalId: string, status: SqlProposalRow['status']): void {
-    this.getForOwner(ownerId, proposalId);
-    this.db
-      .prepare('UPDATE sql_proposals SET status = ? WHERE id = ? AND owner_id = ?')
-      .run(status, proposalId, ownerId);
+  async updateStatus(ownerId: string, proposalId: string, status: SqlProposalRow['status']): Promise<void> {
+    await this.getForOwner(ownerId, proposalId);
+    await this.db.run(
+      'UPDATE sql_proposals SET status = ? WHERE id = ? AND owner_id = ?',
+      status,
+      proposalId,
+      ownerId
+    );
   }
 
-  recordQueryRun(params: {
+  async recordQueryRun(params: {
     ownerId: string;
     taskId: string;
     proposalId?: string | null;
@@ -124,31 +126,28 @@ export class ProposalsRepository extends OwnerScopedRepository {
     affectedRows: number;
     committed: boolean;
     errorCode?: string | null;
-  }): string {
+  }): Promise<string> {
     const id = crypto.randomUUID();
-    this.db
-      .prepare(
-        `INSERT INTO query_runs
-         (id, owner_id, task_id, proposal_id, status, duration_ms, row_count, affected_rows, committed, error_code, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        params.ownerId,
-        params.taskId,
-        params.proposalId ?? null,
-        params.status,
-        params.durationMs,
-        params.rowCount,
-        params.affectedRows,
-        params.committed ? 1 : 0,
-        params.errorCode ?? null,
-        new Date().toISOString()
-      );
+    await this.db.run(
+      `INSERT INTO query_runs
+       (id, owner_id, task_id, proposal_id, status, duration_ms, row_count, affected_rows, committed, error_code, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      params.ownerId,
+      params.taskId,
+      params.proposalId ?? null,
+      params.status,
+      params.durationMs,
+      params.rowCount,
+      params.affectedRows,
+      params.committed ? 1 : 0,
+      params.errorCode ?? null,
+      new Date().toISOString()
+    );
     return id;
   }
 
-  createResultArtifact(params: {
+  async createResultArtifact(params: {
     ownerId: string;
     taskId: string;
     columns: Array<{ name: string; type: string }>;
@@ -156,7 +155,7 @@ export class ProposalsRepository extends OwnerScopedRepository {
     durationMs: number;
     retentionDays: number;
     format?: 'csv' | 'json' | 'xlsx';
-  }): ResultArtifactRow {
+  }): Promise<ResultArtifactRow> {
     this.requireOwnerId(params.ownerId);
     const id = crypto.randomUUID();
     const format = params.format ?? 'json';
@@ -191,30 +190,29 @@ export class ProposalsRepository extends OwnerScopedRepository {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + params.retentionDays * 86400 * 1000).toISOString();
 
-    this.db
-      .prepare(
-        `INSERT INTO result_artifacts
-         (id, owner_id, task_id, storage_key, format, columns_json, preview_rows_json, size_bytes, row_count, duration_ms, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        params.ownerId,
-        params.taskId,
-        storageKey,
-        format,
-        JSON.stringify(params.columns),
-        JSON.stringify(previewRows),
-        payloadBuf.length,
-        params.rows.length,
-        params.durationMs,
-        expiresAt,
-        now.toISOString()
-      );
+    await this.db.run(
+      `INSERT INTO result_artifacts
+       (id, owner_id, task_id, storage_key, format, columns_json, preview_rows_json, size_bytes, row_count, duration_ms, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      params.ownerId,
+      params.taskId,
+      storageKey,
+      format,
+      JSON.stringify(params.columns),
+      JSON.stringify(previewRows),
+      payloadBuf.length,
+      params.rows.length,
+      params.durationMs,
+      expiresAt,
+      now.toISOString()
+    );
 
-    const row = this.db
-      .prepare('SELECT * FROM result_artifacts WHERE id = ? AND owner_id = ?')
-      .get(id, params.ownerId) as unknown as ResultArtifactRow | undefined;
+    const row = await this.db.get<ResultArtifactRow>(
+      'SELECT * FROM result_artifacts WHERE id = ? AND owner_id = ?',
+      id,
+      params.ownerId
+    );
     if (!row) {
       throw new AppError({
         code: 'internal.error',
@@ -222,6 +220,11 @@ export class ProposalsRepository extends OwnerScopedRepository {
         statusCode: 500,
       });
     }
-    return row;
+    return {
+      ...row,
+      size_bytes: Number(row.size_bytes),
+      row_count: Number(row.row_count),
+      duration_ms: Number(row.duration_ms),
+    };
   }
 }

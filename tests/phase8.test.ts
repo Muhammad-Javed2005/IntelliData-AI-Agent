@@ -125,7 +125,7 @@ describe('Phase 8 · Declarative ETL Pipeline', () => {
   it('executes declarative ETL transforms (fillna, derive, filter, group_by, sort) into CSV and XLSX artifacts', async () => {
     const db = getAppDb();
     const tasksService = new TasksService(db);
-    const { task } = tasksService.enqueueTask({
+    const { task } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'etl_transform',
       queue: 'etl',
@@ -164,9 +164,10 @@ describe('Phase 8 · Declarative ETL Pipeline', () => {
     expect(result.inputRows).toBe(5);
     expect(result.outputRows).toBe(2);
 
-    const artifact = db
-      .prepare('SELECT * FROM result_artifacts WHERE id = ?')
-      .get(result.artifactId) as { format: string; row_count: number; preview_rows_json: string };
+    const artifact = (await db.get<{ format: string; row_count: number; preview_rows_json: string }>(
+      'SELECT * FROM result_artifacts WHERE id = ?',
+      result.artifactId
+    ))!;
     expect(artifact.format).toBe('csv');
     expect(artifact.row_count).toBe(2);
     const rows = JSON.parse(artifact.preview_rows_json) as Array<{
@@ -184,7 +185,7 @@ describe('Phase 8 · Declarative ETL Pipeline', () => {
     const tasksService = new TasksService(db);
     const executor = new EtlExecutor(db);
 
-    const { task: badColTask } = tasksService.enqueueTask({
+    const { task: badColTask } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'etl_transform',
       queue: 'etl',
@@ -205,12 +206,12 @@ describe('Phase 8 · Declarative ETL Pipeline', () => {
     ).rejects.toMatchObject({ code: 'etl.plan_invalid' });
 
     expect(
-      db.prepare('SELECT COUNT(*) AS cnt FROM result_artifacts WHERE task_id = ?').get(badColTask.id)
+      await db.get('SELECT COUNT(*) AS cnt FROM result_artifacts WHERE task_id = ?', badColTask.id)
     ).toEqual({ cnt: 0 });
 
     // Lower memory cap temporarily to 2 rows -> triggers etl.memory_limit cleanly
-    settings.set('etl_memory_row_cap', 2, 'test-admin');
-    const { task: capTask } = tasksService.enqueueTask({
+    await settings.set('etl_memory_row_cap', 2, 'test-admin');
+    const { task: capTask } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'etl_transform',
       queue: 'etl',
@@ -231,9 +232,9 @@ describe('Phase 8 · Declarative ETL Pipeline', () => {
     ).rejects.toMatchObject({ code: 'etl.memory_limit' });
 
     expect(
-      db.prepare('SELECT COUNT(*) AS cnt FROM result_artifacts WHERE task_id = ?').get(capTask.id)
+      await db.get('SELECT COUNT(*) AS cnt FROM result_artifacts WHERE task_id = ?', capTask.id)
     ).toEqual({ cnt: 0 });
 
-    settings.set('etl_memory_row_cap', 250000, 'test-admin');
+    await settings.set('etl_memory_row_cap', 250000, 'test-admin');
   });
 });

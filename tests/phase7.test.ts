@@ -138,7 +138,7 @@ describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
     expect(resOverLimit.normalizedSql.toUpperCase()).toContain('LIMIT 5000');
 
     const tasksService = new TasksService(db);
-    const { task } = tasksService.enqueueTask({
+    const { task } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'sql_query',
       correlationId: 'corr-sql-read-1',
@@ -162,9 +162,10 @@ describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
     expect(outcome.rowCount).toBe(3);
     expect(outcome.artifactId).toBeTruthy();
 
-    const qRun = db
-      .prepare('SELECT * FROM query_runs WHERE task_id = ?')
-      .get(task.id) as Record<string, unknown>;
+    const qRun = (await db.get<Record<string, unknown>>(
+      'SELECT * FROM query_runs WHERE task_id = ?',
+      task.id
+    ))!;
     expect(qRun.status).toBe('succeeded');
     expect(qRun.committed).toBe(0);
     expect(qRun.row_count).toBe(3);
@@ -173,15 +174,15 @@ describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
   it('requires hash-verified confirmation for DML writes when sql_writes=true and rolls back failed writes', async () => {
     const db = getAppDb();
     const settings = new PlatformSettingsRepository(db);
-    settings.set('sql_writes', true, 'test-admin');
+    await settings.set('sql_writes', true, 'test-admin');
 
     const tasksService = new TasksService(db);
-    const { task } = tasksService.enqueueTask({
+    const { task } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'sql_write',
       correlationId: 'corr-sql-write-1',
     });
-    tasksService.transition(task.id, 'running', { summary: 'Planning write' });
+    await tasksService.transition(task.id, 'running', { summary: 'Planning write' });
 
     const executor = new SqlExecutor(db);
     const propOutcome = await executor.processDraftSql({
@@ -193,7 +194,7 @@ describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
     });
 
     expect(propOutcome.status).toBe('awaiting_confirmation');
-    tasksService.transition(task.id, 'awaiting_confirmation', {
+    await tasksService.transition(task.id, 'awaiting_confirmation', {
       summary: propOutcome.summary,
     });
 
@@ -238,12 +239,12 @@ describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
     expect(verifyRead.rowCount).toBe(1);
 
     // Constraint violation write rolls back cleanly
-    const { task: failTask } = tasksService.enqueueTask({
+    const { task: failTask } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'sql_write',
       correlationId: 'corr-sql-write-fail',
     });
-    tasksService.transition(failTask.id, 'running', { summary: 'Running' });
+    await tasksService.transition(failTask.id, 'running', { summary: 'Running' });
     const badProp = await executor.processDraftSql({
       ownerId: userId,
       taskId: failTask.id,
@@ -251,7 +252,7 @@ describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
       sqlText: "UPDATE customers SET segment = 'InvalidSegmentValue' WHERE customer_id = 4",
       explanation: 'Test CHECK constraint rollback',
     });
-    tasksService.transition(failTask.id, 'awaiting_confirmation', { summary: 'Waiting' });
+    await tasksService.transition(failTask.id, 'awaiting_confirmation', { summary: 'Waiting' });
     const badPropInfo = (await (
       await fetch(`${baseUrl}/v1/proposals/${badProp.proposalId}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -266,12 +267,13 @@ describe('Phase 7 · SQL Validation & Read/Confirmed Execution', () => {
     expect(failConfirm.status).toBe(409);
     expect((await failConfirm.json()).error.code).toBe('db.constraint_error');
 
-    const rolledBackRun = db
-      .prepare('SELECT status, committed FROM query_runs WHERE proposal_id = ?')
-      .get(badProp.proposalId) as { status: string; committed: number };
+    const rolledBackRun = (await db.get<{ status: string; committed: number }>(
+      'SELECT status, committed FROM query_runs WHERE proposal_id = ?',
+      badProp.proposalId
+    ))!;
     expect(rolledBackRun.status).toBe('rolled_back');
     expect(rolledBackRun.committed).toBe(0);
 
-    settings.set('sql_writes', false, 'test-admin');
+    await settings.set('sql_writes', false, 'test-admin');
   });
 });

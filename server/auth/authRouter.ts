@@ -5,7 +5,8 @@ import { getSettings } from '../core/config.ts';
 import { AppError } from '../core/errors.ts';
 import { rateLimitMiddleware } from '../core/rateLimit.ts';
 import { getAppDb } from '../db/database.ts';
-import { AuthService } from './authService.ts';
+import { AuthRepository } from './authRepo.ts';
+import { AuthService, serializeUser } from './authService.ts';
 import { requireAuth, verifyCookieCsrf, type AuthenticatedRequest } from './middleware.ts';
 
 const REFRESH_COOKIE_NAME = 'intellidata_refresh';
@@ -71,11 +72,11 @@ export function createAuthRouter(): express.Router {
     }
   });
 
-  router.post('/verify', authLimiter, (req: Request, res: Response, next: NextFunction) => {
+  router.post('/verify', authLimiter, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = parseBody(z.object({ token: z.string().min(1) }), req.body);
       const service = new AuthService(getAppDb());
-      res.json(service.verifyEmail(body.token));
+      res.json(await service.verifyEmail(body.token));
     } catch (err) {
       next(err);
     }
@@ -112,6 +113,26 @@ export function createAuthRouter(): express.Router {
     }
   });
 
+  router.post('/firebase', authLimiter, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = parseBody(
+        z.object({
+          id_token: z.string().min(20),
+        }),
+        req.body
+      );
+      const service = new AuthService(getAppDb());
+      const result = await service.loginWithFirebaseIdToken(body.id_token);
+      setRefreshCookie(res, result.refresh_token);
+      res.json({
+        access_token: result.access_token,
+        user: result.user,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/refresh', verifyCookieCsrf, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const rawRefresh = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
@@ -128,11 +149,11 @@ export function createAuthRouter(): express.Router {
     }
   });
 
-  router.post('/logout', verifyCookieCsrf, (req: Request, res: Response, next: NextFunction) => {
+  router.post('/logout', verifyCookieCsrf, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const rawRefresh = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
       const service = new AuthService(getAppDb());
-      service.logout(rawRefresh);
+      await service.logout(rawRefresh);
       clearRefreshCookie(res);
       res.status(204).send();
     } catch (err) {
@@ -166,9 +187,13 @@ export function createAuthRouter(): express.Router {
     }
   });
 
-  router.get('/admin-bootstrap-status', (_req: Request, res: Response) => {
-    const service = new AuthService(getAppDb());
-    res.json(service.getAdminBootstrapStatus());
+  router.get('/admin-bootstrap-status', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const service = new AuthService(getAppDb());
+      res.json(await service.getAdminBootstrapStatus());
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.post('/admin-bootstrap', authLimiter, async (req: Request, res: Response, next: NextFunction) => {
@@ -197,7 +222,7 @@ export function createAuthRouter(): express.Router {
   });
 
   // Dev mail-catcher endpoint (non-production only) for local verification/reset testing
-  router.get('/dev-mail', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/dev-mail', async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (getSettings().nodeEnv === 'production') {
         throw new AppError({
@@ -208,7 +233,7 @@ export function createAuthRouter(): express.Router {
       }
       const email = typeof req.query.email === 'string' ? req.query.email : undefined;
       const adapter = new EmailAdapter(getAppDb());
-      res.json({ items: adapter.listDevOutbox(email) });
+      res.json({ items: await adapter.listDevOutbox(email) });
     } catch (err) {
       next(err);
     }
@@ -222,20 +247,11 @@ export function createUsersRouter(): express.Router {
 
   router.get('/', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     res.json({
-      user: {
-        id: req.user!.id,
-        email: req.user!.email_normalized,
-        display_name: req.user!.display_name,
-        role: req.user!.role,
-        status: req.user!.status,
-        email_verified: Boolean(req.user!.email_verified_at),
-        email_verified_at: req.user!.email_verified_at,
-        created_at: req.user!.created_at,
-      },
+      user: serializeUser(req.user!),
     });
   });
 
-  router.patch('/', requireAuth, (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.patch('/', requireAuth, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const parsed = z.object({ display_name: z.string().trim().min(1).max(80) }).safeParse(req.body);
       if (!parsed.success) {
@@ -246,21 +262,10 @@ export function createUsersRouter(): express.Router {
           statusCode: 400,
         });
       }
-      const db = getAppDb();
-      const updated = db
-        .prepare('UPDATE users SET display_name = ?, updated_at = ? WHERE id = ? RETURNING *')
-        .get(parsed.data.display_name, new Date().toISOString(), req.user!.id) as Record<string, unknown>;
+      const repo = new AuthRepository(getAppDb());
+      const updated = await repo.updateProfile(req.user!.id, parsed.data.display_name);
       res.json({
-        user: {
-          id: updated.id,
-          email: updated.email_normalized,
-          display_name: updated.display_name,
-          role: updated.role,
-          status: updated.status,
-          email_verified: Boolean(updated.email_verified_at),
-          email_verified_at: updated.email_verified_at,
-          created_at: updated.created_at,
-        },
+        user: serializeUser(updated),
       });
     } catch (err) {
       next(err);

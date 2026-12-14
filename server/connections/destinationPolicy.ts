@@ -1,7 +1,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import type { DatabaseSync } from 'node:sqlite';
 import { AppError } from '../core/errors.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 
 export interface ValidatedDestination {
   host: string;
@@ -78,10 +78,10 @@ export function normalizePotentialEncodedIp(host: string): string | null {
   return null;
 }
 
-export function isHostAllowlisted(db: DatabaseSync, host: string): boolean {
-  const rows = db.prepare('SELECT host_pattern FROM destination_allowlist').all() as Array<{
-    host_pattern: string;
-  }>;
+export async function isHostAllowlisted(db: AppDbExecutor, host: string): Promise<boolean> {
+  const rows = await db.all<{ host_pattern: string }>(
+    'SELECT host_pattern FROM destination_allowlist'
+  );
   const lower = host.toLowerCase();
   return rows.some((r) => {
     const pat = r.host_pattern.toLowerCase();
@@ -95,7 +95,7 @@ export function isHostAllowlisted(db: DatabaseSync, host: string): boolean {
 }
 
 export async function validateDatabaseDestination(
-  db: DatabaseSync,
+  db: AppDbExecutor,
   params: {
     dbType: 'postgresql' | 'mysql' | 'mssql';
     host: string;
@@ -131,7 +131,7 @@ export async function validateDatabaseDestination(
     });
   }
 
-  const allowlisted = isHostAllowlisted(db, host);
+  const allowlisted = await isHostAllowlisted(db, host);
 
   if (!allowlisted && BLOCKED_SERVICE_PORTS.has(port)) {
     throw new AppError({

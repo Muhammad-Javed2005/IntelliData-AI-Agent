@@ -382,10 +382,12 @@ describe('Phase 9: Chat History, Results & Exports', () => {
     expect(bLink.status).toBe(404);
 
     // Retention sweep removes expired artifact cleanly
-    getAppDb()
-      .prepare('UPDATE result_artifacts SET expires_at = ? WHERE id = ?')
-      .run(new Date(Date.now() - 60_000).toISOString(), sqlArtifactId);
-    const sweep = sweepExpiredResources(getAppDb());
+    await getAppDb().run(
+      'UPDATE result_artifacts SET expires_at = ? WHERE id = ?',
+      new Date(Date.now() - 60_000).toISOString(),
+      sqlArtifactId
+    );
+    const sweep = await sweepExpiredResources(getAppDb());
     expect(sweep.expiredArtifactsRemoved).toBeGreaterThanOrEqual(1);
 
     const goneResult = await fetch(`${baseUrl}/v1/results/${sqlArtifactId}`, {

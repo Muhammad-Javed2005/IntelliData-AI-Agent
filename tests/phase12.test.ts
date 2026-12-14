@@ -285,7 +285,7 @@ describe('Phase 12: Production Release (Admin Console, Confirmed SQL Writes E2E 
   it('streams SSE task transitions over /v1/tasks/:id/events', async () => {
     const user = await registerAndLogin('sse_p12@example.com');
     const tasksSvc = new TasksService(getAppDb());
-    const { task } = tasksSvc.enqueueTask({
+    const { task } = await tasksSvc.enqueueTask({
       ownerId: user.userId,
       type: 'sql_analysis',
       correlationId: 'corr-sse',
@@ -300,9 +300,9 @@ describe('Phase 12: Production Release (Admin Console, Confirmed SQL Writes E2E 
     expect(res.headers.get('content-type')).toContain('text/event-stream');
 
     // Emit a status transition while subscribed
-    setTimeout(() => {
-      tasksSvc.transition(task.id, 'running', { progressPct: 50, summary: 'Executing query' });
-      tasksSvc.transition(task.id, 'succeeded', { progressPct: 100, summary: 'Done' });
+    setTimeout(async () => {
+      await tasksSvc.transition(task.id, 'running', { progressPct: 50, summary: 'Executing query' });
+      await tasksSvc.transition(task.id, 'succeeded', { progressPct: 100, summary: 'Done' });
     }, 30);
 
     const reader = res.body!.getReader();

@@ -66,12 +66,12 @@ export function createAdminRouter(): express.Router {
   const router = express.Router();
   router.use(requireAuth, requireVerified, requireAdmin);
 
-  router.get('/overview', (_req: AuthenticatedRequest, res, next) => {
+  router.get('/overview', async (_req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
       const settings = getSettings();
       res.json({
-        metrics: getOperationalMetrics(db),
+        metrics: await getOperationalMetrics(db),
         security: {
           active_kek_id: settings.keyEncryptionKeyId,
           active_jwt_key_id: settings.jwtKeyId,
@@ -83,12 +83,12 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.get('/users', (req: AuthenticatedRequest, res, next) => {
+  router.get('/users', async (req: AuthenticatedRequest, res, next) => {
     try {
       const limit = Math.min(200, Math.max(1, Number(req.query.limit ?? 100) || 100));
       const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
       const repo = new AuthRepository(getAppDb());
-      const users = repo.listUsers(limit, offset).map((u) => ({
+      const users = (await repo.listUsers(limit, offset)).map((u) => ({
         id: u.id,
         email: u.email_normalized,
         display_name: u.display_name,
@@ -105,7 +105,7 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.patch('/users/:id/status', (req: AuthenticatedRequest, res, next) => {
+  router.patch('/users/:id/status', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = UserStatusSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -126,7 +126,7 @@ export function createAdminRouter(): express.Router {
 
       const db = getAppDb();
       const authRepo = new AuthRepository(db);
-      const target = authRepo.findUserById(req.params.id);
+      const target = await authRepo.findUserById(req.params.id);
       if (!target) {
         throw new AppError({
           code: 'resource.not_found',
@@ -135,12 +135,12 @@ export function createAdminRouter(): express.Router {
         });
       }
 
-      const updated = authRepo.updateUserStatus(target.id, parsed.data.status)!;
+      const updated = (await authRepo.updateUserStatus(target.id, parsed.data.status))!;
       if (parsed.data.status !== 'active') {
-        authRepo.revokeAllRefreshTokensForUser(target.id);
+        await authRepo.revokeAllRefreshTokensForUser(target.id);
       }
 
-      new AuditRepository(db).record({
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.user.status_updated',
         resourceType: 'user',
@@ -164,16 +164,16 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.get('/settings', (_req: AuthenticatedRequest, res, next) => {
+  router.get('/settings', async (_req: AuthenticatedRequest, res, next) => {
     try {
       const repo = new PlatformSettingsRepository(getAppDb());
-      res.json({ settings: repo.getAll() });
+      res.json({ settings: await repo.getAll() });
     } catch (err) {
       next(err);
     }
   });
 
-  router.patch('/settings', (req: AuthenticatedRequest, res, next) => {
+  router.patch('/settings', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = PatchSettingsSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -198,12 +198,12 @@ export function createAdminRouter(): express.Router {
       const updatedKeys: string[] = [];
       for (const [key, val] of Object.entries(parsed.data)) {
         if (val !== undefined) {
-          repo.set(key, val, req.user!.id);
+          await repo.set(key, val, req.user!.id);
           updatedKeys.push(key);
         }
       }
 
-      new AuditRepository(db).record({
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.settings.updated',
         resourceType: 'platform_settings',
@@ -211,18 +211,18 @@ export function createAdminRouter(): express.Router {
         metadata: { keys: updatedKeys, values: parsed.data },
       });
 
-      res.json({ settings: repo.getAll() });
+      res.json({ settings: await repo.getAll() });
     } catch (err) {
       next(err);
     }
   });
 
-  router.get('/llm', (_req: AuthenticatedRequest, res, next) => {
+  router.get('/llm', async (_req: AuthenticatedRequest, res, next) => {
     try {
       const reg = new LlmRegistryRepository(getAppDb());
       res.json({
-        providers: reg.listProviders(),
-        models: reg.listModels().map((m) => ({
+        providers: await reg.listProviders(),
+        models: (await reg.listModels()).map((m) => ({
           ...m,
           task_classes: JSON.parse(m.task_classes_json || '[]'),
         })),
@@ -232,7 +232,7 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.patch('/llm/providers/:id', (req: AuthenticatedRequest, res, next) => {
+  router.patch('/llm/providers/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = PatchProviderSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -244,12 +244,12 @@ export function createAdminRouter(): express.Router {
       }
       const db = getAppDb();
       const reg = new LlmRegistryRepository(db);
-      const exists = reg.listProviders().find((p) => p.id === req.params.id);
+      const exists = (await reg.listProviders()).find((p) => p.id === req.params.id);
       if (!exists) {
         throw new AppError({ code: 'resource.not_found', message: 'LLM provider not found.', statusCode: 404 });
       }
-      reg.updateProviderEnabled(req.params.id, parsed.data.enabled);
-      new AuditRepository(db).record({
+      await reg.updateProviderEnabled(req.params.id, parsed.data.enabled);
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.llm_provider.updated',
         resourceType: 'llm_provider',
@@ -257,13 +257,13 @@ export function createAdminRouter(): express.Router {
         outcome: 'success',
         metadata: parsed.data,
       });
-      res.json({ providers: reg.listProviders() });
+      res.json({ providers: await reg.listProviders() });
     } catch (err) {
       next(err);
     }
   });
 
-  router.patch('/llm/models/:id', (req: AuthenticatedRequest, res, next) => {
+  router.patch('/llm/models/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = PatchModelSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -275,16 +275,16 @@ export function createAdminRouter(): express.Router {
       }
       const db = getAppDb();
       const reg = new LlmRegistryRepository(db);
-      const exists = reg.listModels().find((m) => m.id === req.params.id);
+      const exists = (await reg.listModels()).find((m) => m.id === req.params.id);
       if (!exists) {
         throw new AppError({ code: 'resource.not_found', message: 'LLM model not found.', statusCode: 404 });
       }
-      reg.updateModel(req.params.id, {
+      await reg.updateModel(req.params.id, {
         enabled: parsed.data.enabled,
         isDefault: parsed.data.is_default,
         timeoutMs: parsed.data.timeout_ms,
       });
-      new AuditRepository(db).record({
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.llm_model.updated',
         resourceType: 'llm_model',
@@ -293,7 +293,7 @@ export function createAdminRouter(): express.Router {
         metadata: parsed.data,
       });
       res.json({
-        models: reg.listModels().map((m) => ({
+        models: (await reg.listModels()).map((m) => ({
           ...m,
           task_classes: JSON.parse(m.task_classes_json || '[]'),
         })),
@@ -303,18 +303,18 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.get('/allowlist', (_req: AuthenticatedRequest, res, next) => {
+  router.get('/allowlist', async (_req: AuthenticatedRequest, res, next) => {
     try {
-      const rows = getAppDb()
-        .prepare('SELECT * FROM destination_allowlist ORDER BY created_at DESC')
-        .all();
+      const rows = await getAppDb().all(
+        'SELECT * FROM destination_allowlist ORDER BY created_at DESC'
+      );
       res.json({ entries: rows });
     } catch (err) {
       next(err);
     }
   });
 
-  router.post('/allowlist', (req: AuthenticatedRequest, res, next) => {
+  router.post('/allowlist', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = AllowlistCreateSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -328,11 +328,16 @@ export function createAdminRouter(): express.Router {
       const db = getAppDb();
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      db.prepare(
-        'INSERT INTO destination_allowlist (id, host_pattern, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(id, parsed.data.host_pattern, parsed.data.reason, req.user!.id, now);
+      await db.run(
+        'INSERT INTO destination_allowlist (id, host_pattern, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?)',
+        id,
+        parsed.data.host_pattern,
+        parsed.data.reason,
+        req.user!.id,
+        now
+      );
 
-      new AuditRepository(db).record({
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.allowlist.added',
         resourceType: 'destination_allowlist',
@@ -341,24 +346,25 @@ export function createAdminRouter(): express.Router {
         metadata: { host_pattern: parsed.data.host_pattern },
       });
 
-      const entry = db.prepare('SELECT * FROM destination_allowlist WHERE id = ?').get(id);
+      const entry = await db.get('SELECT * FROM destination_allowlist WHERE id = ?', id);
       res.status(201).json({ entry });
     } catch (err) {
       next(err);
     }
   });
 
-  router.delete('/allowlist/:id', (req: AuthenticatedRequest, res, next) => {
+  router.delete('/allowlist/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
-      const existing = db
-        .prepare('SELECT * FROM destination_allowlist WHERE id = ?')
-        .get(req.params.id);
+      const existing = await db.get(
+        'SELECT * FROM destination_allowlist WHERE id = ?',
+        req.params.id
+      );
       if (!existing) {
         throw new AppError({ code: 'resource.not_found', message: 'Allowlist entry not found.', statusCode: 404 });
       }
-      db.prepare('DELETE FROM destination_allowlist WHERE id = ?').run(req.params.id);
-      new AuditRepository(db).record({
+      await db.run('DELETE FROM destination_allowlist WHERE id = ?', req.params.id);
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.allowlist.removed',
         resourceType: 'destination_allowlist',
@@ -371,7 +377,7 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.post('/security/rotate-dek-kek', (req: AuthenticatedRequest, res, next) => {
+  router.post('/security/rotate-dek-kek', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = RotateKekSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -382,8 +388,8 @@ export function createAdminRouter(): express.Router {
         });
       }
       const db = getAppDb();
-      const summary = rewrapAllConnectionSecrets(db, parsed.data.old_kek_secret);
-      new AuditRepository(db).record({
+      const summary = await rewrapAllConnectionSecrets(db, parsed.data.old_kek_secret);
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.security.kek_rotated',
         resourceType: 'connection_secrets',
@@ -396,11 +402,11 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.post('/maintenance/sweep', (req: AuthenticatedRequest, res, next) => {
+  router.post('/maintenance/sweep', async (req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
-      const summary = sweepExpiredResources(db);
-      new AuditRepository(db).record({
+      const summary = await sweepExpiredResources(db);
+      await new AuditRepository(db).record({
         actorId: req.user!.id,
         action: 'admin.maintenance.sweep',
         resourceType: 'system',
@@ -413,16 +419,14 @@ export function createAdminRouter(): express.Router {
     }
   });
 
-  router.get('/audit-events', (req: AuthenticatedRequest, res, next) => {
+  router.get('/audit-events', async (req: AuthenticatedRequest, res, next) => {
     try {
       const limit = Math.min(200, Math.max(1, Number(req.query.limit ?? 100) || 100));
       const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
-      const events = new AuditRepository(getAppDb())
-        .listRecent(limit, offset)
-        .map((e) => ({
-          ...e,
-          metadata: JSON.parse(e.metadata_json || '{}'),
-        }));
+      const events = (await new AuditRepository(getAppDb()).listRecent(limit, offset)).map((e) => ({
+        ...e,
+        metadata: JSON.parse(e.metadata_json || '{}'),
+      }));
       res.json({ events });
     } catch (err) {
       next(err);

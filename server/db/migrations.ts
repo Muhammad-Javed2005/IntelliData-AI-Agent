@@ -448,6 +448,14 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_result_artifacts_task ON result_artifacts(task_id);
     `,
   },
+  {
+    version: 7,
+    name: '0007_users_firebase_uid',
+    sql: `
+      ALTER TABLE users ADD COLUMN firebase_uid TEXT;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
@@ -485,66 +493,137 @@ export function runMigrations(db: DatabaseSync): void {
   seedDefaults(db);
 }
 
+export interface SeedDefaultsData {
+  settings: Array<[string, unknown]>;
+  provider: {
+    id: string;
+    name: string;
+    kind: string;
+    base_url_ref: string;
+    data_class: string;
+    enabled: number;
+  };
+  models: Array<{
+    id: string;
+    provider_id: string;
+    model_name: string;
+    task_classes_json: string;
+    capabilities_json: string;
+    timeout_ms: number;
+    max_retries: number;
+    cost_tier: string;
+    enabled: number;
+    is_default: number;
+  }>;
+}
+
+export function getSeedDefaultsData(): SeedDefaultsData {
+  return {
+    settings: [
+      ['max_upload_bytes', 104857600],
+      ['chunk_size_bytes', 2097152],
+      ['default_row_limit', 500],
+      ['max_row_limit', 5000],
+      ['max_export_rows', 100000],
+      ['min_password_length', 12],
+      ['sql_writes', false],
+      ['generated_code_etl', false],
+      ['sse_enabled', true],
+      ['retention_days_files', 30],
+      ['retention_days_artifacts', 14],
+      ['max_concurrent_tasks_per_user', 3],
+      ['global_queue_limit', 50],
+      ['proposal_ttl_seconds', 600],
+      ['etl_memory_row_cap', 250000],
+    ],
+    provider: {
+      id: 'prov_google_gemini',
+      name: 'Google Gemini',
+      kind: 'google_genai',
+      base_url_ref: 'env:GEMINI_API_KEY',
+      data_class: 'external',
+      enabled: 1,
+    },
+    models: [
+      {
+        id: 'mod_gemini_4_hydrogen',
+        provider_id: 'prov_google_gemini',
+        model_name: 'gemini-4-hydrogen',
+        task_classes_json: JSON.stringify([
+          'routing',
+          'sql_generation',
+          'etl_planning',
+          'review',
+          'summarisation',
+        ]),
+        capabilities_json: JSON.stringify({ structured_json: true, reasoning: true }),
+        timeout_ms: 30000,
+        max_retries: 2,
+        cost_tier: 'standard',
+        enabled: 1,
+        is_default: 1,
+      },
+      {
+        id: 'mod_gemini_35_flash_lite',
+        provider_id: 'prov_google_gemini',
+        model_name: 'gemini-3.5-flash-lite',
+        task_classes_json: JSON.stringify(['routing', 'review', 'summarisation']),
+        capabilities_json: JSON.stringify({ structured_json: true, reasoning: false }),
+        timeout_ms: 20000,
+        max_retries: 2,
+        cost_tier: 'low',
+        enabled: 1,
+        is_default: 0,
+      },
+    ],
+  };
+}
+
 function seedDefaults(db: DatabaseSync): void {
   const now = new Date().toISOString();
-  const defaults: Array<[string, unknown]> = [
-    ['max_upload_bytes', 104857600], // 100 MB provisional
-    ['chunk_size_bytes', 2097152], // 2 MB parts
-    ['default_row_limit', 500],
-    ['max_row_limit', 5000],
-    ['max_export_rows', 100000],
-    ['min_password_length', 12],
-    ['sql_writes', false], // MVP read-only default; toggled on in Phase 12 / Admin
-    ['generated_code_etl', false], // Prohibited in production
-    ['sse_enabled', true],
-    ['retention_days_files', 30],
-    ['retention_days_artifacts', 14],
-    ['max_concurrent_tasks_per_user', 3],
-    ['global_queue_limit', 50],
-    ['proposal_ttl_seconds', 600],
-    ['etl_memory_row_cap', 250000],
-  ];
+  const data = getSeedDefaultsData();
 
   const insertSetting = db.prepare(
-    'INSERT OR IGNORE INTO platform_settings (key, value_json, updated_by, updated_at) VALUES (?, ?, ?, ?)'
+    `INSERT INTO platform_settings (key, value_json, updated_by, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (key) DO NOTHING`
   );
-  for (const [k, v] of defaults) {
+  for (const [k, v] of data.settings) {
     insertSetting.run(k, JSON.stringify(v), 'system', now);
   }
 
-  // Seed default LLM provider & models (secret_ref references env only, never literal key)
   db.prepare(
-    `INSERT OR IGNORE INTO llm_providers (id, name, kind, base_url_ref, data_class, enabled, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run('prov_google_gemini', 'Google Gemini', 'google_genai', 'env:GEMINI_API_KEY', 'external', 1, now);
+    `INSERT INTO llm_providers (id, name, kind, base_url_ref, data_class, enabled, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO NOTHING`
+  ).run(
+    data.provider.id,
+    data.provider.name,
+    data.provider.kind,
+    data.provider.base_url_ref,
+    data.provider.data_class,
+    data.provider.enabled,
+    now
+  );
 
   const insertModel = db.prepare(
-    `INSERT OR IGNORE INTO llm_models
+    `INSERT INTO llm_models
      (id, provider_id, model_name, task_classes_json, capabilities_json, timeout_ms, max_retries, cost_tier, enabled, is_default)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO NOTHING`
   );
-  insertModel.run(
-    'mod_gemini_4_hydrogen',
-    'prov_google_gemini',
-    'gemini-4-hydrogen',
-    JSON.stringify(['routing', 'sql_generation', 'etl_planning', 'review', 'summarisation']),
-    JSON.stringify({ structured_json: true, reasoning: true }),
-    30000,
-    2,
-    'standard',
-    1,
-    1
-  );
-  insertModel.run(
-    'mod_gemini_35_flash_lite',
-    'prov_google_gemini',
-    'gemini-3.5-flash-lite',
-    JSON.stringify(['routing', 'review', 'summarisation']),
-    JSON.stringify({ structured_json: true, reasoning: false }),
-    20000,
-    2,
-    'low',
-    1,
-    0
-  );
+  for (const m of data.models) {
+    insertModel.run(
+      m.id,
+      m.provider_id,
+      m.model_name,
+      m.task_classes_json,
+      m.capabilities_json,
+      m.timeout_ms,
+      m.max_retries,
+      m.cost_tier,
+      m.enabled,
+      m.is_default
+    );
+  }
 }

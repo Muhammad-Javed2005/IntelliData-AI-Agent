@@ -20,11 +20,11 @@ export function createConsentsRouter(): express.Router {
   const router = express.Router();
   router.use(requireAuth, requireVerified);
 
-  router.get('/', (req: AuthenticatedRequest, res, next) => {
+  router.get('/', async (req: AuthenticatedRequest, res, next) => {
     try {
       const repo = new ConsentsRepository(getAppDb());
-      const items = repo.listByUser(req.user!.id);
-      const activeAiConsent = repo.getActiveConsent(req.user!.id, AI_PROCESSING_SCOPE);
+      const items = await repo.listByUser(req.user!.id);
+      const activeAiConsent = await repo.getActiveConsent(req.user!.id, AI_PROCESSING_SCOPE);
       res.json({
         items,
         active_ai_consent: activeAiConsent,
@@ -35,7 +35,7 @@ export function createConsentsRouter(): express.Router {
     }
   });
 
-  router.post('/', (req: AuthenticatedRequest, res, next) => {
+  router.post('/', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = GrantConsentSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -46,7 +46,7 @@ export function createConsentsRouter(): express.Router {
         });
       }
       const repo = new ConsentsRepository(getAppDb());
-      const record = repo.grantConsent({
+      const record = await repo.grantConsent({
         userId: req.user!.id,
         scope: parsed.data.scope,
         policyVersion: parsed.data.policy_version,
@@ -59,10 +59,10 @@ export function createConsentsRouter(): express.Router {
     }
   });
 
-  router.delete('/:scope', (req: AuthenticatedRequest, res, next) => {
+  router.delete('/:scope', async (req: AuthenticatedRequest, res, next) => {
     try {
       const repo = new ConsentsRepository(getAppDb());
-      const withdrawn = repo.withdrawConsent(req.user!.id, req.params.scope);
+      const withdrawn = await repo.withdrawConsent(req.user!.id, req.params.scope);
       res.json({ withdrawn_count: withdrawn });
     } catch (err) {
       next(err);

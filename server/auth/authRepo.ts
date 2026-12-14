@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { AppDbExecutor } from '../db/database.ts';
 
 export interface UserRow {
   id: string;
+  firebase_uid?: string | null;
   email_normalized: string;
   display_name: string;
   password_hash: string;
@@ -35,189 +36,219 @@ export interface RefreshTokenRow {
 }
 
 export class AuthRepository {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDbExecutor;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     this.db = db;
   }
 
-  findUserByEmail(emailNormalized: string): UserRow | undefined {
-    return this.db
-      .prepare('SELECT * FROM users WHERE email_normalized = ?')
-      .get(emailNormalized) as unknown as UserRow | undefined;
+  async findUserByEmail(emailNormalized: string): Promise<UserRow | undefined> {
+    return this.db.get<UserRow>(
+      'SELECT * FROM users WHERE email_normalized = ?',
+      emailNormalized
+    );
   }
 
-  findUserById(id: string): UserRow | undefined {
-    return this.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow | undefined;
+  async findUserById(id: string): Promise<UserRow | undefined> {
+    return this.db.get<UserRow>('SELECT * FROM users WHERE id = ?', id);
   }
 
-  countAdmins(): number {
-    const row = this.db
-      .prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'")
-      .get() as { cnt: number };
-    return row.cnt;
+  async findUserByFirebaseUid(uid: string): Promise<UserRow | undefined> {
+    return this.db.get<UserRow>('SELECT * FROM users WHERE firebase_uid = ?', uid);
   }
 
-  createUser(params: {
+  async countAdmins(): Promise<number> {
+    const row = await this.db.get<{ cnt: number | string }>(
+      "SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'"
+    );
+    return Number(row?.cnt ?? 0);
+  }
+
+  async createUser(params: {
     id: string;
     emailNormalized: string;
     displayName: string;
     passwordHash: string;
     role: 'user' | 'admin';
     emailVerifiedAt?: string | null;
-  }): UserRow {
+    firebaseUid?: string | null;
+  }): Promise<UserRow> {
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO users
-         (id, email_normalized, display_name, password_hash, status, email_verified_at, role, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)`
-      )
-      .run(
-        params.id,
-        params.emailNormalized,
-        params.displayName,
-        params.passwordHash,
-        params.emailVerifiedAt ?? null,
-        params.role,
-        now,
-        now
-      );
-    return this.findUserById(params.id)!;
+    await this.db.run(
+      `INSERT INTO users
+       (id, firebase_uid, email_normalized, display_name, password_hash, status, email_verified_at, role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+      params.id,
+      params.firebaseUid ?? null,
+      params.emailNormalized,
+      params.displayName,
+      params.passwordHash,
+      params.emailVerifiedAt ?? null,
+      params.role,
+      now,
+      now
+    );
+    return (await this.findUserById(params.id))!;
   }
 
-  markEmailVerified(userId: string): void {
+  async markEmailVerified(userId: string): Promise<void> {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?')
-      .run(now, now, userId);
+    await this.db.run(
+      'UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?',
+      now,
+      now,
+      userId
+    );
   }
 
-  updatePasswordHash(userId: string, passwordHash: string): void {
+  async updatePasswordHash(userId: string, passwordHash: string): Promise<void> {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-      .run(passwordHash, now, userId);
+    await this.db.run(
+      'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
+      passwordHash,
+      now,
+      userId
+    );
   }
 
-  updateProfile(userId: string, displayName: string): UserRow {
+  async updateProfile(userId: string, displayName: string): Promise<UserRow> {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?')
-      .run(displayName, now, userId);
-    return this.findUserById(userId)!;
+    await this.db.run(
+      'UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?',
+      displayName,
+      now,
+      userId
+    );
+    return (await this.findUserById(userId))!;
   }
 
-  updateUserStatus(userId: string, status: 'active' | 'suspended' | 'deactivated'): UserRow | undefined {
+  async updateUserStatus(
+    userId: string,
+    status: 'active' | 'suspended' | 'deactivated'
+  ): Promise<UserRow | undefined> {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?')
-      .run(status, now, userId);
+    await this.db.run(
+      'UPDATE users SET status = ?, updated_at = ? WHERE id = ?',
+      status,
+      now,
+      userId
+    );
     return this.findUserById(userId);
   }
 
-  listUsers(limit = 100, offset = 0): UserRow[] {
-    return this.db
-      .prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT ? OFFSET ?')
-      .all(limit, offset) as unknown as UserRow[];
+  async listUsers(limit = 100, offset = 0): Promise<UserRow[]> {
+    return this.db.all<UserRow>(
+      'SELECT * FROM users ORDER BY created_at DESC LIMIT ? OFFSET ?',
+      limit,
+      offset
+    );
   }
 
-  createEmailToken(params: {
+  async createEmailToken(params: {
     userId: string;
     purpose: 'verify_email' | 'reset_password';
     tokenHash: string;
     expiresAt: string;
-  }): void {
-    this.db
-      .prepare(
-        `INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at, consumed_at, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?)`
-      )
-      .run(
-        crypto.randomUUID(),
-        params.userId,
-        params.purpose,
-        params.tokenHash,
-        params.expiresAt,
-        new Date().toISOString()
-      );
+  }): Promise<void> {
+    await this.db.run(
+      `INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at, consumed_at, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      crypto.randomUUID(),
+      params.userId,
+      params.purpose,
+      params.tokenHash,
+      params.expiresAt,
+      new Date().toISOString()
+    );
   }
 
-  consumeEmailToken(
+  async consumeEmailToken(
     tokenHash: string,
     purpose: 'verify_email' | 'reset_password'
-  ): EmailTokenRow | null {
+  ): Promise<EmailTokenRow | null> {
     const now = new Date().toISOString();
-    const row = this.db
-      .prepare(
-        `SELECT * FROM email_tokens
-         WHERE token_hash = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?`
-      )
-      .get(tokenHash, purpose, now) as unknown as EmailTokenRow | undefined;
+    const row = await this.db.get<EmailTokenRow>(
+      `SELECT * FROM email_tokens
+       WHERE token_hash = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?`,
+      tokenHash,
+      purpose,
+      now
+    );
     if (!row) return null;
 
-    const result = this.db
-      .prepare('UPDATE email_tokens SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL')
-      .run(now, row.id);
+    const result = await this.db.run(
+      'UPDATE email_tokens SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL',
+      now,
+      row.id
+    );
     if (result.changes !== 1) return null;
     return row;
   }
 
-  invalidateEmailTokens(userId: string, purpose: 'verify_email' | 'reset_password'): void {
+  async invalidateEmailTokens(
+    userId: string,
+    purpose: 'verify_email' | 'reset_password'
+  ): Promise<void> {
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        'UPDATE email_tokens SET consumed_at = ? WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL'
-      )
-      .run(now, userId, purpose);
+    await this.db.run(
+      'UPDATE email_tokens SET consumed_at = ? WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL',
+      now,
+      userId,
+      purpose
+    );
   }
 
-  createRefreshToken(params: {
+  async createRefreshToken(params: {
     id: string;
     userId: string;
     familyId: string;
     tokenHash: string;
     expiresAt: string;
-  }): void {
-    this.db
-      .prepare(
-        `INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at, revoked_at, replaced_by, created_at)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`
-      )
-      .run(
-        params.id,
-        params.userId,
-        params.familyId,
-        params.tokenHash,
-        params.expiresAt,
-        new Date().toISOString()
-      );
+  }): Promise<void> {
+    await this.db.run(
+      `INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at, revoked_at, replaced_by, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
+      params.id,
+      params.userId,
+      params.familyId,
+      params.tokenHash,
+      params.expiresAt,
+      new Date().toISOString()
+    );
   }
 
-  findRefreshTokenByHash(tokenHash: string): RefreshTokenRow | undefined {
-    return this.db
-      .prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?')
-      .get(tokenHash) as unknown as RefreshTokenRow | undefined;
+  async findRefreshTokenByHash(tokenHash: string): Promise<RefreshTokenRow | undefined> {
+    return this.db.get<RefreshTokenRow>(
+      'SELECT * FROM refresh_tokens WHERE token_hash = ?',
+      tokenHash
+    );
   }
 
-  rotateRefreshToken(oldId: string, newId: string): void {
+  async rotateRefreshToken(oldId: string, newId: string): Promise<void> {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ? WHERE id = ?')
-      .run(now, newId, oldId);
+    await this.db.run(
+      'UPDATE refresh_tokens SET revoked_at = ?, replaced_by = ? WHERE id = ?',
+      now,
+      newId,
+      oldId
+    );
   }
 
-  revokeRefreshFamily(familyId: string): void {
+  async revokeRefreshFamily(familyId: string): Promise<void> {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE family_id = ?')
-      .run(now, familyId);
+    await this.db.run(
+      'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE family_id = ?',
+      now,
+      familyId
+    );
   }
 
-  revokeAllRefreshTokensForUser(userId: string): void {
+  async revokeAllRefreshTokensForUser(userId: string): Promise<void> {
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?')
-      .run(now, userId);
+    await this.db.run(
+      'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?',
+      now,
+      userId
+    );
   }
 }

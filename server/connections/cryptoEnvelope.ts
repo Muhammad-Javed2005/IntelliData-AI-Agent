@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { getSettings } from '../core/config.ts';
 import { AppError } from '../core/errors.ts';
+import type { AppDb } from '../db/database.ts';
 
 export interface EncryptedEnvelope {
   ciphertext: string;
@@ -111,12 +111,12 @@ export function decryptSecretEnvelope(envelope: EncryptedEnvelope): string {
  * (`settings.keyEncryptionSecret` / `settings.keyEncryptionKeyId`).
  * Supports zero-downtime key rotation when `PREVIOUS_KEY_ENCRYPTION_SECRET` (or `oldKekSecretOverride`) is set.
  */
-export function rewrapAllConnectionSecrets(
-  db: DatabaseSync,
+export async function rewrapAllConnectionSecrets(
+  db: AppDb,
   oldKekSecretOverride?: string
-): { rotated: number; total: number; keyId: string } {
+): Promise<{ rotated: number; total: number; keyId: string }> {
   const settings = getSettings();
-  const rows = db.prepare('SELECT * FROM connection_secrets').all() as Array<{
+  const rows = await db.all<{
     id: string;
     connection_id: string;
     ciphertext: string;
@@ -127,19 +127,12 @@ export function rewrapAllConnectionSecrets(
     dek_auth_tag: string;
     key_id: string;
     algorithm: string;
-  }>;
+  }>('SELECT * FROM connection_secrets');
 
   const now = new Date().toISOString();
   let rotated = 0;
 
-  db.exec('BEGIN;');
-  try {
-    const updateStmt = db.prepare(
-      `UPDATE connection_secrets
-       SET ciphertext = ?, wrapped_dek = ?, iv = ?, auth_tag = ?, dek_iv = ?, dek_auth_tag = ?, key_id = ?, updated_at = ?
-       WHERE id = ?`
-    );
-
+  await db.transaction(async (tx) => {
     for (const row of rows) {
       const envelope: EncryptedEnvelope = {
         ciphertext: row.ciphertext,
@@ -168,7 +161,10 @@ export function rewrapAllConnectionSecrets(
         settings.keyEncryptionSecret,
         settings.keyEncryptionKeyId
       );
-      updateStmt.run(
+      await tx.run(
+        `UPDATE connection_secrets
+         SET ciphertext = ?, wrapped_dek = ?, iv = ?, auth_tag = ?, dek_iv = ?, dek_auth_tag = ?, key_id = ?, updated_at = ?
+         WHERE id = ?`,
         fresh.ciphertext,
         fresh.wrappedDek,
         fresh.iv,
@@ -181,12 +177,7 @@ export function rewrapAllConnectionSecrets(
       );
       rotated += 1;
     }
-
-    db.exec('COMMIT;');
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
+  });
 
   return {
     rotated,

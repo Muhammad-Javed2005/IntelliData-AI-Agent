@@ -12,10 +12,12 @@ import { getAppDb } from '../db/database.ts';
 import { coerceCsvValue, parseCsvLine } from '../files/profiler.ts';
 import type { ResultArtifactRow } from '../sqlops/proposalsRepo.ts';
 
-function getArtifactForOwner(ownerId: string, artifactId: string): ResultArtifactRow {
-  const row = getAppDb()
-    .prepare('SELECT * FROM result_artifacts WHERE id = ? AND owner_id = ?')
-    .get(artifactId, ownerId) as unknown as ResultArtifactRow | undefined;
+async function getArtifactForOwner(ownerId: string, artifactId: string): Promise<ResultArtifactRow> {
+  const row = await getAppDb().get<ResultArtifactRow>(
+    'SELECT * FROM result_artifacts WHERE id = ? AND owner_id = ?',
+    artifactId,
+    ownerId
+  );
   if (!row) {
     throw new AppError({
       code: 'resource.not_found',
@@ -30,7 +32,12 @@ function getArtifactForOwner(ownerId: string, artifactId: string): ResultArtifac
       statusCode: 404,
     });
   }
-  return row;
+  return {
+    ...row,
+    size_bytes: Number(row.size_bytes),
+    row_count: Number(row.row_count),
+    duration_ms: Number(row.duration_ms),
+  };
 }
 
 async function readArtifactRows(artifact: ResultArtifactRow): Promise<Record<string, unknown>[]> {
@@ -81,8 +88,7 @@ async function readArtifactRows(artifact: ResultArtifactRow): Promise<Record<str
 export function createResultsRouter(): express.Router {
   const router = express.Router();
 
-  // Signed artifact download endpoint (unauthenticated browser fetch using short-lived HMAC token)
-  router.get('/:id/download', (req, res, next) => {
+  router.get('/:id/download', async (req, res, next) => {
     try {
       const token = typeof req.query.token === 'string' ? req.query.token : '';
       if (!token) {
@@ -101,7 +107,7 @@ export function createResultsRouter(): express.Router {
         });
       }
 
-      const artifact = getArtifactForOwner(verified.ownerId, req.params.id);
+      const artifact = await getArtifactForOwner(verified.ownerId, req.params.id);
       const fullPath = resolveSafeStoragePath(artifact.storage_key);
       if (!fs.existsSync(fullPath)) {
         throw new AppError({
@@ -133,9 +139,9 @@ export function createResultsRouter(): express.Router {
 
   router.use(requireAuth, requireVerified);
 
-  router.get('/:id', (req: AuthenticatedRequest, res, next) => {
+  router.get('/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
-      const artifact = getArtifactForOwner(req.user!.id, req.params.id);
+      const artifact = await getArtifactForOwner(req.user!.id, req.params.id);
       res.json({
         artifact: {
           id: artifact.id,
@@ -157,7 +163,7 @@ export function createResultsRouter(): express.Router {
 
   router.get('/:id/rows', async (req: AuthenticatedRequest, res, next) => {
     try {
-      const artifact = getArtifactForOwner(req.user!.id, req.params.id);
+      const artifact = await getArtifactForOwner(req.user!.id, req.params.id);
       const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
       const limit = Math.min(200, Math.max(1, Number(req.query.limit ?? 50) || 50));
       const allRows = await readArtifactRows(artifact);
@@ -173,9 +179,9 @@ export function createResultsRouter(): express.Router {
     }
   });
 
-  router.post('/:id/download-link', (req: AuthenticatedRequest, res, next) => {
+  router.post('/:id/download-link', async (req: AuthenticatedRequest, res, next) => {
     try {
-      const artifact = getArtifactForOwner(req.user!.id, req.params.id);
+      const artifact = await getArtifactForOwner(req.user!.id, req.params.id);
       const { token, expiresAt } = createExpiringDownloadToken({
         ownerId: req.user!.id,
         resourceType: 'artifact',

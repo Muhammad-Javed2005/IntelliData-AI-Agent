@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { ConnectionsRepository } from '../connections/connectionsRepo.ts';
 import { AppError } from '../core/errors.ts';
+import type { AppDb } from '../db/database.ts';
 import { FilesRepository } from '../files/filesRepo.ts';
 import { OwnerScopedRepository } from '../repositories/base.ts';
 
@@ -32,18 +32,18 @@ export class ChatsRepository extends OwnerScopedRepository {
   private readonly connectionsRepo: ConnectionsRepository;
   private readonly filesRepo: FilesRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDb) {
     super(db);
     this.connectionsRepo = new ConnectionsRepository(db);
     this.filesRepo = new FilesRepository(db);
   }
 
-  createChat(params: {
+  async createChat(params: {
     ownerId: string;
     title: string;
     activeConnectionId?: string | null;
     activeDatasetId?: string | null;
-  }): ChatSessionRow {
+  }): Promise<ChatSessionRow> {
     this.requireOwnerId(params.ownerId);
 
     const connId = params.activeConnectionId ?? null;
@@ -56,31 +56,38 @@ export class ChatsRepository extends OwnerScopedRepository {
       });
     }
 
-    if (connId) this.connectionsRepo.getForOwner(params.ownerId, connId);
-    if (dsId) this.filesRepo.getDatasetForOwner(params.ownerId, dsId);
+    if (connId) await this.connectionsRepo.getForOwner(params.ownerId, connId);
+    if (dsId) await this.filesRepo.getDatasetForOwner(params.ownerId, dsId);
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO chat_sessions
-         (id, owner_id, title, active_connection_id, active_dataset_id, running_summary, archived_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, '', NULL, ?, ?)`
-      )
-      .run(id, params.ownerId, params.title.trim() || 'Untitled Analysis', connId, dsId, now, now);
+    await this.db.run(
+      `INSERT INTO chat_sessions
+       (id, owner_id, title, active_connection_id, active_dataset_id, running_summary, archived_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, '', NULL, ?, ?)`,
+      id,
+      params.ownerId,
+      params.title.trim() || 'Untitled Analysis',
+      connId,
+      dsId,
+      now,
+      now
+    );
 
     return this.getForOwner(params.ownerId, id);
   }
 
-  getForOwner(ownerId: string, chatId: string): ChatSessionRow {
+  async getForOwner(ownerId: string, chatId: string): Promise<ChatSessionRow> {
     this.requireOwnerId(ownerId);
-    const row = this.db
-      .prepare('SELECT * FROM chat_sessions WHERE id = ? AND owner_id = ?')
-      .get(chatId, ownerId) as unknown as ChatSessionRow | undefined;
+    const row = await this.db.get<ChatSessionRow>(
+      'SELECT * FROM chat_sessions WHERE id = ? AND owner_id = ?',
+      chatId,
+      ownerId
+    );
     return this.assertFound(row, 'Chat session');
   }
 
-  listForOwner(
+  async listForOwner(
     ownerId: string,
     opts?: { includeArchived?: boolean; search?: string; limit?: number; offset?: number }
   ) {
@@ -99,29 +106,31 @@ export class ChatsRepository extends OwnerScopedRepository {
     const where = conditions.join(' AND ');
     const limit = Math.min(100, Math.max(1, opts?.limit ?? 50));
     const offset = Math.max(0, opts?.offset ?? 0);
+    const msgTieBreaker = this.db.driver === 'sqlite' ? 'm.rowid' : 'm.id';
 
-    const rows = this.db
-      .prepare(
-        `SELECT c.*,
-           conn.name AS connection_name,
-           ds.name AS dataset_name,
-           (SELECT content FROM messages m WHERE m.chat_id = c.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_message_preview,
-           (SELECT status FROM tasks t WHERE t.chat_id = c.id ORDER BY t.created_at DESC LIMIT 1) AS last_task_status
-         FROM chat_sessions c
-         LEFT JOIN db_connections conn ON conn.id = c.active_connection_id
-         LEFT JOIN datasets ds ON ds.id = c.active_dataset_id
-         WHERE ${where}
-         ORDER BY c.updated_at DESC
-         LIMIT ? OFFSET ?`
-      )
-      .all(...params, limit, offset) as unknown as Array<
+    const rows = await this.db.all<
       ChatSessionRow & {
         connection_name: string | null;
         dataset_name: string | null;
         last_message_preview: string | null;
         last_task_status: string | null;
       }
-    >;
+    >(
+      `SELECT c.*,
+         conn.name AS connection_name,
+         ds.name AS dataset_name,
+         (SELECT content FROM messages m WHERE m.chat_id = c.id ORDER BY m.created_at DESC, ${msgTieBreaker} DESC LIMIT 1) AS last_message_preview,
+         (SELECT status FROM tasks t WHERE t.chat_id = c.id ORDER BY t.created_at DESC LIMIT 1) AS last_task_status
+       FROM chat_sessions c
+       LEFT JOIN db_connections conn ON conn.id = c.active_connection_id
+       LEFT JOIN datasets ds ON ds.id = c.active_dataset_id
+       WHERE ${where}
+       ORDER BY c.updated_at DESC
+       LIMIT ? OFFSET ?`,
+      ...params,
+      limit,
+      offset
+    );
 
     return rows.map((r) => ({
       id: r.id,
@@ -138,25 +147,30 @@ export class ChatsRepository extends OwnerScopedRepository {
     }));
   }
 
-  updateChat(ownerId: string, chatId: string, patch: { title?: string; archived?: boolean }): ChatSessionRow {
-    const current = this.getForOwner(ownerId, chatId);
+  async updateChat(ownerId: string, chatId: string, patch: { title?: string; archived?: boolean }): Promise<ChatSessionRow> {
+    const current = await this.getForOwner(ownerId, chatId);
     const now = new Date().toISOString();
     const title = patch.title !== undefined ? patch.title.trim() || current.title : current.title;
     const archivedAt =
       patch.archived === undefined ? current.archived_at : patch.archived ? now : null;
 
-    this.db
-      .prepare('UPDATE chat_sessions SET title = ?, archived_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
-      .run(title, archivedAt, now, chatId, ownerId);
+    await this.db.run(
+      'UPDATE chat_sessions SET title = ?, archived_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?',
+      title,
+      archivedAt,
+      now,
+      chatId,
+      ownerId
+    );
     return this.getForOwner(ownerId, chatId);
   }
 
-  switchActiveSource(
+  async switchActiveSource(
     ownerId: string,
     chatId: string,
     params: { connectionId?: string | null; datasetId?: string | null }
-  ): { chat: ChatSessionRow; noticeMessage: ChatMessageRow } {
-    this.getForOwner(ownerId, chatId);
+  ): Promise<{ chat: ChatSessionRow; noticeMessage: ChatMessageRow }> {
+    await this.getForOwner(ownerId, chatId);
     const connId = params.connectionId ?? null;
     const dsId = params.datasetId ?? null;
 
@@ -168,11 +182,11 @@ export class ChatsRepository extends OwnerScopedRepository {
       });
     }
 
-    const activeTask = this.db
-      .prepare(
-        "SELECT id FROM tasks WHERE chat_id = ? AND owner_id = ? AND status IN ('queued', 'running') LIMIT 1"
-      )
-      .get(chatId, ownerId) as { id: string } | undefined;
+    const activeTask = await this.db.get<{ id: string }>(
+      "SELECT id FROM tasks WHERE chat_id = ? AND owner_id = ? AND status IN ('queued', 'running') LIMIT 1",
+      chatId,
+      ownerId
+    );
     if (activeTask) {
       throw new AppError({
         code: 'chat.connection_conflict',
@@ -183,23 +197,26 @@ export class ChatsRepository extends OwnerScopedRepository {
 
     let sourceLabel = 'none';
     if (connId) {
-      const conn = this.connectionsRepo.getForOwner(ownerId, connId);
+      const conn = await this.connectionsRepo.getForOwner(ownerId, connId);
       sourceLabel = `${conn.name} (${conn.db_type})`;
     } else if (dsId) {
-      const ds = this.filesRepo.getDatasetForOwner(ownerId, dsId);
+      const ds = await this.filesRepo.getDatasetForOwner(ownerId, dsId);
       sourceLabel = `${ds.name} (dataset)`;
     }
 
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE chat_sessions
-         SET active_connection_id = ?, active_dataset_id = ?, updated_at = ?
-         WHERE id = ? AND owner_id = ?`
-      )
-      .run(connId, dsId, now, chatId, ownerId);
+    await this.db.run(
+      `UPDATE chat_sessions
+       SET active_connection_id = ?, active_dataset_id = ?, updated_at = ?
+       WHERE id = ? AND owner_id = ?`,
+      connId,
+      dsId,
+      now,
+      chatId,
+      ownerId
+    );
 
-    const notice = this.appendMessage({
+    const notice = await this.appendMessage({
       chatId,
       role: 'system',
       messageType: 'system',
@@ -208,60 +225,59 @@ export class ChatsRepository extends OwnerScopedRepository {
     });
 
     return {
-      chat: this.getForOwner(ownerId, chatId),
+      chat: await this.getForOwner(ownerId, chatId),
       noticeMessage: notice,
     };
   }
 
-  deleteChat(ownerId: string, chatId: string): void {
-    this.getForOwner(ownerId, chatId);
+  async deleteChat(ownerId: string, chatId: string): Promise<void> {
+    await this.getForOwner(ownerId, chatId);
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE tasks
-         SET status = 'cancelled', finished_at = ?, updated_at = ?
-         WHERE chat_id = ? AND owner_id = ? AND status IN ('queued', 'running', 'awaiting_clarification', 'awaiting_confirmation')`
-      )
-      .run(now, now, chatId, ownerId);
-    this.db.prepare('DELETE FROM chat_sessions WHERE id = ? AND owner_id = ?').run(chatId, ownerId);
+    await this.db.run(
+      `UPDATE tasks
+       SET status = 'cancelled', finished_at = ?, updated_at = ?
+       WHERE chat_id = ? AND owner_id = ? AND status IN ('queued', 'running', 'awaiting_clarification', 'awaiting_confirmation')`,
+      now,
+      now,
+      chatId,
+      ownerId
+    );
+    await this.db.run('DELETE FROM chat_sessions WHERE id = ? AND owner_id = ?', chatId, ownerId);
   }
 
-  appendMessage(params: {
+  async appendMessage(params: {
     chatId: string;
     role: ChatMessageRow['role'];
     messageType: ChatMessageRow['message_type'];
     content: string;
     taskId?: string | null;
     metadata?: Record<string, unknown>;
-  }): ChatMessageRow {
+  }): Promise<ChatMessageRow> {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO messages (id, chat_id, role, content, message_type, task_id, metadata_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        params.chatId,
-        params.role,
-        params.content,
-        params.messageType,
-        params.taskId ?? null,
-        JSON.stringify(params.metadata ?? {}),
-        now
-      );
+    await this.db.run(
+      `INSERT INTO messages (id, chat_id, role, content, message_type, task_id, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      params.chatId,
+      params.role,
+      params.content,
+      params.messageType,
+      params.taskId ?? null,
+      JSON.stringify(params.metadata ?? {}),
+      now
+    );
 
-    this.db.prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?').run(now, params.chatId);
+    await this.db.run('UPDATE chat_sessions SET updated_at = ? WHERE id = ?', now, params.chatId);
 
-    return this.db
-      .prepare('SELECT * FROM messages WHERE id = ?')
-      .get(id) as unknown as ChatMessageRow;
+    return (await this.db.get<ChatMessageRow>('SELECT * FROM messages WHERE id = ?', id))!;
   }
 
-  listMessages(chatId: string): ChatMessageRow[] {
-    return this.db
-      .prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC, rowid ASC')
-      .all(chatId) as unknown as ChatMessageRow[];
+  async listMessages(chatId: string): Promise<ChatMessageRow[]> {
+    const tieBreaker = this.db.driver === 'sqlite' ? 'rowid' : 'id';
+    return this.db.all<ChatMessageRow>(
+      `SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC, ${tieBreaker} ASC`,
+      chatId
+    );
   }
 }

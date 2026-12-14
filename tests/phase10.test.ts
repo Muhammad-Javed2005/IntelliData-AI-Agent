@@ -165,25 +165,26 @@ describe('Phases 10 & 11: Security Hardening, Concurrency, Key Rotation & Operat
     }
   });
 
-  it('supports zero-downtime KEK rotation and atomic DEK/KEK secret re-wrapping', () => {
+  it('supports zero-downtime KEK rotation and atomic DEK/KEK secret re-wrapping', async () => {
     const db = getAppDb();
     // Create dummy connection + secret encrypted with kek-v1
-    const ownerId = (
-      db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }
-    ).id;
+    const ownerId = (await db.get<{ id: string }>('SELECT id FROM users LIMIT 1'))!.id;
     const connId = '00000000-0000-4000-8000-000000009999';
     const now = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO db_connections (id, owner_id, name, db_type, host, port, database_name, username, secret_ref, status, created_at, updated_at)
-       VALUES (?, ?, 'KEK Test PG', 'postgresql', 'db.example.com', 5432, 'app', 'u', 'secret-id', 'untested', ?, ?)`
-    ).run(connId, ownerId, now, now);
+       VALUES (?, ?, 'KEK Test PG', 'postgresql', 'db.example.com', 5432, 'app', 'u', 'secret-id', 'untested', ?, ?)`,
+      connId,
+      ownerId,
+      now,
+      now
+    );
 
     const env1 = encryptSecretEnvelope('super-secret-db-password-v1');
     expect(env1.keyId).toBe('kek-v1');
-    db.prepare(
+    await db.run(
       `INSERT INTO connection_secrets (id, connection_id, ciphertext, wrapped_dek, iv, auth_tag, dek_iv, dek_auth_tag, key_id, algorithm, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       'sec-kek-test',
       connId,
       env1.ciphertext,
@@ -208,7 +209,7 @@ describe('Phases 10 & 11: Security Hardening, Concurrency, Key Rotation & Operat
     expect(decryptSecretEnvelope(env1)).toBe('super-secret-db-password-v1');
 
     // Re-wrap all stored secrets under kek-v2
-    const rotated = rewrapAllConnectionSecrets(db);
+    const rotated = await rewrapAllConnectionSecrets(db);
     expect(rotated.rotated).toBeGreaterThanOrEqual(1);
     expect(rotated.keyId).toBe('kek-v2');
 
@@ -216,9 +217,7 @@ describe('Phases 10 & 11: Security Hardening, Concurrency, Key Rotation & Operat
     delete process.env.PREVIOUS_KEY_ENCRYPTION_SECRET;
     resetSettingsCache();
 
-    const updated = db
-      .prepare('SELECT * FROM connection_secrets WHERE id = ?')
-      .get('sec-kek-test') as {
+    const updated = (await db.get<{
       ciphertext: string;
       wrapped_dek: string;
       iv: string;
@@ -227,7 +226,7 @@ describe('Phases 10 & 11: Security Hardening, Concurrency, Key Rotation & Operat
       dek_auth_tag: string;
       key_id: string;
       algorithm: string;
-    };
+    }>('SELECT * FROM connection_secrets WHERE id = ?', 'sec-kek-test'))!;
     expect(updated.key_id).toBe('kek-v2');
     expect(
       decryptSecretEnvelope({
@@ -266,7 +265,7 @@ describe('Phases 10 & 11: Security Hardening, Concurrency, Key Rotation & Operat
 
     const ready = await fetch(`${baseUrl}/ready`);
     expect(ready.status).toBe(200);
-    const metrics = getOperationalMetrics(getAppDb());
+    const metrics = await getOperationalMetrics(getAppDb());
     expect(metrics.http.total_requests).toBeGreaterThan(0);
     expect(metrics.entities.total_users).toBeGreaterThanOrEqual(3);
   });

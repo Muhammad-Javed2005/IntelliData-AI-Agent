@@ -83,7 +83,7 @@ describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
   it('blocks external LLM calls without consent, grants/withdraws consent cleanly, and logs metadata only', async () => {
     const db = getAppDb();
     const tasksService = new TasksService(db);
-    const { task } = tasksService.enqueueTask({
+    const { task } = await tasksService.enqueueTask({
       ownerId: userAId,
       type: 'sql_generation',
       correlationId: 'corr-consent-1',
@@ -135,9 +135,10 @@ describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
     expect(outboundCalls).toBe(1);
 
     // Verify llm_calls stores metadata only (no prompt or completion columns)
-    const callRows = db
-      .prepare('SELECT * FROM llm_calls WHERE task_id = ?')
-      .all(task.id) as Array<Record<string, unknown>>;
+    const callRows = await db.all<Record<string, unknown>>(
+      'SELECT * FROM llm_calls WHERE task_id = ?',
+      task.id
+    );
     expect(callRows.length).toBe(1);
     expect(callRows[0].prompt_version).toBe('router@v1');
     expect(JSON.stringify(callRows[0])).not.toContain('SECRET_PROMPT_STRING_SHOULD_NOT_BE_LOGGED');
@@ -172,15 +173,23 @@ describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
 
     // Seed a secondary enabled provider + model so fallback can succeed when primary provider opens circuit
     const now = new Date().toISOString();
-    db.prepare(
-      `INSERT OR IGNORE INTO llm_providers (id, name, kind, base_url_ref, data_class, enabled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run('prov_fallback', 'Fallback Provider', 'google_genai', 'env:GEMINI_API_KEY', 'external', 1, now);
-    db.prepare(
-      `INSERT OR IGNORE INTO llm_models
+    await db.run(
+      `INSERT INTO llm_providers (id, name, kind, base_url_ref, data_class, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO NOTHING`,
+      'prov_fallback',
+      'Fallback Provider',
+      'google_genai',
+      'env:GEMINI_API_KEY',
+      'external',
+      1,
+      now
+    );
+    await db.run(
+      `INSERT INTO llm_models
        (id, provider_id, model_name, task_classes_json, capabilities_json, timeout_ms, max_retries, cost_tier, enabled, is_default)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO NOTHING`,
       'mod_fallback_routing',
       'prov_fallback',
       'gemini-3.5-flash-lite',
@@ -194,7 +203,7 @@ describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
     );
 
     const tasksService = new TasksService(db);
-    const { task } = tasksService.enqueueTask({
+    const { task } = await tasksService.enqueueTask({
       ownerId: userAId,
       type: 'chat_turn',
       correlationId: 'corr-cb-1',
@@ -266,7 +275,7 @@ describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
 
     // Clean up extra test provider so default model order remains pristine
     const reg = new LlmRegistryRepository(db);
-    reg.updateProviderEnabled('prov_fallback', false);
+    await reg.updateProviderEnabled('prov_fallback', false);
   });
 
   it('enforces idempotency, concurrency limits, owner isolation, and discards late output on cancellation', async () => {
@@ -274,13 +283,13 @@ describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
     const service = new TasksService(db);
 
     // Idempotency deduplication
-    const first = service.enqueueTask({
+    const first = await service.enqueueTask({
       ownerId: userAId,
       type: 'sql_query',
       idempotencyKey: 'idem-key-1',
       correlationId: 'corr-1',
     });
-    const second = service.enqueueTask({
+    const second = await service.enqueueTask({
       ownerId: userAId,
       type: 'sql_query',
       idempotencyKey: 'idem-key-1',
@@ -327,31 +336,31 @@ describe('Phase 5 · Task Service, Workers & LLM Gateway', () => {
     expect(finalTask?.status).toBe('cancelled');
 
     // Clear any leftover queued test tasks for userAId before testing concurrency ceiling of 3
-    const existing = service.listTasks(userAId, { status: 'queued' });
+    const existing = await service.listTasks(userAId, { status: 'queued' });
     for (const row of existing.items) {
-      service.cancelTask(row.id, userAId);
+      await service.cancelTask(row.id, userAId);
     }
 
     // Concurrency limit check (max_concurrent_tasks_per_user defaults to 3)
     const activeIds: string[] = [];
     for (let i = 0; i < 3; i++) {
-      const t = service.enqueueTask({
+      const t = await service.enqueueTask({
         ownerId: userAId,
         type: 'sql_query',
         correlationId: `corr-conc-${i}`,
       });
       activeIds.push(t.task.id);
     }
-    expect(() =>
+    await expect(
       service.enqueueTask({
         ownerId: userAId,
         type: 'sql_query',
         correlationId: 'corr-conc-over',
       })
-    ).toThrowError(/active tasks/);
+    ).rejects.toThrowError(/active tasks/);
 
     for (const id of activeIds) {
-      service.cancelTask(id, userAId);
+      await service.cancelTask(id, userAId);
     }
 
     // List tasks via HTTP endpoint

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { AppDbExecutor } from '../db/database.ts';
 
 export interface AgentCheckpointState {
   taskId: string;
@@ -43,7 +43,6 @@ export interface AgentRunRow {
 const FORBIDDEN_SECRET_KEYS = ['password', 'secret', 'ciphertext', 'wrapped_dek', 'api_key', 'token'];
 
 function stripSensitiveFields(state: AgentCheckpointState): AgentCheckpointState {
-  // Deep clone via JSON and ensure no secret keys leak into checkpoint_json
   const json = JSON.stringify(state, (key, value) => {
     if (FORBIDDEN_SECRET_KEYS.some((k) => key.toLowerCase().includes(k))) {
       return '[REDACTED]';
@@ -54,16 +53,17 @@ function stripSensitiveFields(state: AgentCheckpointState): AgentCheckpointState
 }
 
 export class AgentRunsRepository {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDbExecutor;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     this.db = db;
   }
 
-  getByTaskId(taskId: string): { row: AgentRunRow; state: AgentCheckpointState } | null {
-    const row = this.db
-      .prepare('SELECT * FROM agent_runs WHERE task_id = ?')
-      .get(taskId) as unknown as AgentRunRow | undefined;
+  async getByTaskId(taskId: string): Promise<{ row: AgentRunRow; state: AgentCheckpointState } | null> {
+    const row = await this.db.get<AgentRunRow>(
+      'SELECT * FROM agent_runs WHERE task_id = ?',
+      taskId
+    );
     if (!row) return null;
     return {
       row,
@@ -71,56 +71,52 @@ export class AgentRunsRepository {
     };
   }
 
-  saveCheckpoint(params: {
+  async saveCheckpoint(params: {
     taskId: string;
     graphVersion: string;
     lastNode: string;
     state: AgentCheckpointState;
     retryCount?: number;
-  }): AgentRunRow {
+  }): Promise<AgentRunRow> {
     const now = new Date().toISOString();
     const safeState = stripSensitiveFields(params.state);
     const checkpointJson = JSON.stringify(safeState);
 
-    const existing = this.db
-      .prepare('SELECT id, retry_count FROM agent_runs WHERE task_id = ?')
-      .get(params.taskId) as { id: string; retry_count: number } | undefined;
+    const existing = await this.db.get<{ id: string; retry_count: number }>(
+      'SELECT id, retry_count FROM agent_runs WHERE task_id = ?',
+      params.taskId
+    );
 
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE agent_runs
-           SET graph_version = ?, checkpoint_json = ?, retry_count = ?, last_node = ?, updated_at = ?
-           WHERE task_id = ?`
-        )
-        .run(
-          params.graphVersion,
-          checkpointJson,
-          params.retryCount ?? existing.retry_count,
-          params.lastNode,
-          now,
-          params.taskId
-        );
+      await this.db.run(
+        `UPDATE agent_runs
+         SET graph_version = ?, checkpoint_json = ?, retry_count = ?, last_node = ?, updated_at = ?
+         WHERE task_id = ?`,
+        params.graphVersion,
+        checkpointJson,
+        params.retryCount ?? existing.retry_count,
+        params.lastNode,
+        now,
+        params.taskId
+      );
     } else {
-      this.db
-        .prepare(
-          `INSERT INTO agent_runs (id, task_id, graph_version, checkpoint_json, retry_count, last_node, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          crypto.randomUUID(),
-          params.taskId,
-          params.graphVersion,
-          checkpointJson,
-          params.retryCount ?? 0,
-          params.lastNode,
-          now,
-          now
-        );
+      await this.db.run(
+        `INSERT INTO agent_runs (id, task_id, graph_version, checkpoint_json, retry_count, last_node, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        crypto.randomUUID(),
+        params.taskId,
+        params.graphVersion,
+        checkpointJson,
+        params.retryCount ?? 0,
+        params.lastNode,
+        now,
+        now
+      );
     }
 
-    return this.db
-      .prepare('SELECT * FROM agent_runs WHERE task_id = ?')
-      .get(params.taskId) as unknown as AgentRunRow;
+    return (await this.db.get<AgentRunRow>(
+      'SELECT * FROM agent_runs WHERE task_id = ?',
+      params.taskId
+    ))!;
   }
 }

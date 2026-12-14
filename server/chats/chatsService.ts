@@ -1,8 +1,8 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { selectDatasetContext } from '../agents/contextSelector.ts';
 import { AgentOrchestrator } from '../agents/orchestrator.ts';
 import { PROMPT_VERSIONS } from '../agents/prompts.ts';
 import { AppError } from '../core/errors.ts';
+import type { AppDb } from '../db/database.ts';
 import { EtlExecutor } from '../etl/etlExecutor.ts';
 import { ETL_PLAN_JSON_SCHEMA, TransformPlanSchema } from '../etl/transformIr.ts';
 import { AI_PROCESSING_SCOPE, ConsentsRepository } from '../llm/consentsRepo.ts';
@@ -14,7 +14,7 @@ import { TasksService } from '../tasks/tasksService.ts';
 import { ChatsRepository } from './chatsRepo.ts';
 
 export class ChatsService {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
   private readonly chatsRepo: ChatsRepository;
   private readonly tasksService: TasksService;
   private readonly tasksRepo: TasksRepository;
@@ -24,7 +24,7 @@ export class ChatsService {
   private readonly etlExecutor: EtlExecutor;
   private readonly llmTransport?: LlmTransport;
 
-  constructor(db: DatabaseSync, opts?: { llmTransport?: LlmTransport }) {
+  constructor(db: AppDb, opts?: { llmTransport?: LlmTransport }) {
     this.db = db;
     this.chatsRepo = new ChatsRepository(db);
     this.tasksService = new TasksService(db);
@@ -45,7 +45,7 @@ export class ChatsService {
     correlationId: string;
     awaitCompletion?: boolean;
   }) {
-    const chat = this.chatsRepo.getForOwner(params.ownerId, params.chatId);
+    const chat = await this.chatsRepo.getForOwner(params.ownerId, params.chatId);
     if (!chat.active_connection_id && !chat.active_dataset_id) {
       throw new AppError({
         code: 'chat.no_active_source',
@@ -54,10 +54,9 @@ export class ChatsService {
       });
     }
 
-    // Fail fast on Consent Gate before adding message/task if external provider is active
-    const candidates = this.llmRegistry.selectCandidates('routing');
+    const candidates = await this.llmRegistry.selectCandidates('routing');
     if (candidates.some((c) => c.provider.data_class === 'external')) {
-      const consent = this.consentsRepo.getActiveConsent(params.ownerId, AI_PROCESSING_SCOPE);
+      const consent = await this.consentsRepo.getActiveConsent(params.ownerId, AI_PROCESSING_SCOPE);
       if (!consent) {
         throw new AppError({
           code: 'consent.required',
@@ -68,25 +67,24 @@ export class ChatsService {
       }
     }
 
-    const userMsg = this.chatsRepo.appendMessage({
+    const userMsg = await this.chatsRepo.appendMessage({
       chatId: chat.id,
       role: 'user',
       messageType: 'user',
       content: params.content,
     });
 
-    // Auto-title chat from first user prompt if still generic
     if (
       chat.title === 'New Analysis' ||
       chat.title === 'Untitled Analysis'
     ) {
       const autoTitle = params.content.trim().slice(0, 60) + (params.content.trim().length > 60 ? '...' : '');
-      this.chatsRepo.updateChat(params.ownerId, chat.id, { title: autoTitle });
+      await this.chatsRepo.updateChat(params.ownerId, chat.id, { title: autoTitle });
     }
 
     let taskId: string;
     if (params.clarificationTaskId) {
-      const existingTask = this.tasksRepo.findByIdForOwner(params.clarificationTaskId, params.ownerId);
+      const existingTask = await this.tasksRepo.findByIdForOwner(params.clarificationTaskId, params.ownerId);
       if (existingTask.chat_id !== chat.id || existingTask.status !== 'awaiting_clarification') {
         throw new AppError({
           code: 'proposal.invalid_state',
@@ -94,12 +92,12 @@ export class ChatsService {
           statusCode: 409,
         });
       }
-      this.tasksService.transition(existingTask.id, 'queued', {
+      await this.tasksService.transition(existingTask.id, 'queued', {
         summary: 'Clarification received; resuming...',
       });
       taskId = existingTask.id;
     } else {
-      const { task } = this.tasksService.enqueueTask({
+      const { task } = await this.tasksService.enqueueTask({
         ownerId: params.ownerId,
         chatId: chat.id,
         type: chat.active_connection_id ? 'sql_analysis' : 'etl_pipeline',
@@ -111,8 +109,7 @@ export class ChatsService {
       taskId = task.id;
     }
 
-    const historyTurns = this.chatsRepo
-      .listMessages(chat.id)
+    const historyTurns = (await this.chatsRepo.listMessages(chat.id))
       .filter((m) => m.id !== userMsg.id)
       .map((m) => ({ role: m.role, content: m.content }));
 
@@ -184,12 +181,12 @@ Only reference columns present in the supplied dataset profile. Never generate P
           clarificationReply: params.clarificationTaskId ? params.content : undefined,
         });
 
-        if (ctx.checkCancelled()) {
+        if (await ctx.checkCancelled()) {
           return { status: 'cancelled', summary: 'Cancelled by user.' };
         }
 
         if (outcome.status === 'awaiting_clarification') {
-          this.chatsRepo.appendMessage({
+          await this.chatsRepo.appendMessage({
             chatId: chat.id,
             role: 'assistant',
             messageType: 'clarification',
@@ -200,7 +197,7 @@ Only reference columns present in the supplied dataset profile. Never generate P
             },
           });
         } else if (outcome.status === 'awaiting_confirmation') {
-          this.chatsRepo.appendMessage({
+          await this.chatsRepo.appendMessage({
             chatId: chat.id,
             role: 'assistant',
             messageType: 'proposal',
@@ -212,7 +209,7 @@ Only reference columns present in the supplied dataset profile. Never generate P
             },
           });
         } else if (outcome.artifactId) {
-          this.chatsRepo.appendMessage({
+          await this.chatsRepo.appendMessage({
             chatId: chat.id,
             role: 'assistant',
             messageType: 'result',
@@ -227,7 +224,7 @@ Only reference columns present in the supplied dataset profile. Never generate P
             },
           });
         } else {
-          this.chatsRepo.appendMessage({
+          await this.chatsRepo.appendMessage({
             chatId: chat.id,
             role: 'assistant',
             messageType: 'assistant',
@@ -248,9 +245,9 @@ Only reference columns present in the supplied dataset profile. Never generate P
           },
         };
       } catch (err) {
-        if (!ctx.checkCancelled()) {
+        if (!(await ctx.checkCancelled())) {
           const msg = err instanceof Error ? err.message : 'Unable to complete request.';
-          this.chatsRepo.appendMessage({
+          await this.chatsRepo.appendMessage({
             chatId: chat.id,
             role: 'assistant',
             messageType: 'assistant',
@@ -271,7 +268,7 @@ Only reference columns present in the supplied dataset profile. Never generate P
 
     return {
       user_message: userMsg,
-      task: this.tasksRepo.findById(taskId)!,
+      task: (await this.tasksRepo.findById(taskId))!,
     };
   }
 }

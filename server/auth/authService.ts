@@ -1,12 +1,19 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { EmailAdapter } from '../adapters/email.ts';
+import { upsertFirebaseUser } from '../../src/db/users.ts';
+import { adminAuth } from '../../src/lib/firebase-admin.ts';
+import { EmailAdapter, type EmailDeliveryResult } from '../adapters/email.ts';
 import { AuditRepository } from '../audit/auditRepo.ts';
 import { getSettings } from '../core/config.ts';
 import { AppError } from '../core/errors.ts';
 import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import type { AppDb } from '../db/database.ts';
 import { AuthRepository, type UserRow } from './authRepo.ts';
-import { dummyPasswordWork, hashPassword, validatePasswordPolicy, verifyPassword } from './passwords.ts';
+import {
+  dummyPasswordWork,
+  hashPassword,
+  validatePasswordPolicy,
+  verifyPassword,
+} from './passwords.ts';
 import { generateOpaqueToken, hashOpaqueToken, signAccessToken } from './tokens.ts';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -41,13 +48,13 @@ export function normalizeEmail(email: string): string {
 }
 
 export class AuthService {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
   private readonly repo: AuthRepository;
   private readonly audit: AuditRepository;
   private readonly emailAdapter: EmailAdapter;
   private readonly settingsRepo: PlatformSettingsRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDb) {
     this.db = db;
     this.repo = new AuthRepository(db);
     this.audit = new AuditRepository(db);
@@ -55,16 +62,16 @@ export class AuthService {
     this.settingsRepo = new PlatformSettingsRepository(db);
   }
 
-  private getMinPasswordLen(): number {
+  private async getMinPasswordLen(): Promise<number> {
     return this.settingsRepo.get<number>('min_password_length', 12);
   }
 
-  private async sendVerificationEmail(user: UserRow): Promise<void> {
+  private async sendVerificationEmail(user: UserRow): Promise<EmailDeliveryResult> {
     const rawToken = generateOpaqueToken();
     const tokenHash = hashOpaqueToken(rawToken);
     const expiresAt = new Date(Date.now() + VERIFY_TTL_MS).toISOString();
-    this.repo.invalidateEmailTokens(user.id, 'verify_email');
-    this.repo.createEmailToken({
+    await this.repo.invalidateEmailTokens(user.id, 'verify_email');
+    await this.repo.createEmailToken({
       userId: user.id,
       purpose: 'verify_email',
       tokenHash,
@@ -72,7 +79,7 @@ export class AuthService {
     });
     const appUrl = getSettings().appUrl.replace(/\/+$/, '');
     const actionUrl = `${appUrl}/verify-email?token=${encodeURIComponent(rawToken)}`;
-    await this.emailAdapter.sendTransactionalEmail({
+    return this.emailAdapter.sendTransactionalEmail({
       to: user.email_normalized,
       subject: 'Verify your IntelliData-AI email address',
       bodyText: `Verify your IntelliData-AI account by visiting: ${actionUrl} (expires in 24 hours).`,
@@ -83,9 +90,9 @@ export class AuthService {
 
   async register(input: { email: string; password: string; displayName?: string }) {
     const email = normalizeEmail(input.email);
-    validatePasswordPolicy(input.password, this.getMinPasswordLen());
+    validatePasswordPolicy(input.password, await this.getMinPasswordLen());
 
-    const existing = this.repo.findUserByEmail(email);
+    const existing = await this.repo.findUserByEmail(email);
     if (existing) {
       throw new AppError({
         code: 'validation.invalid_field',
@@ -96,7 +103,7 @@ export class AuthService {
     }
 
     const passwordHash = await hashPassword(input.password);
-    const user = this.repo.createUser({
+    const user = await this.repo.createUser({
       id: crypto.randomUUID(),
       emailNormalized: email,
       displayName: (input.displayName || email.split('@')[0]).trim().slice(0, 80),
@@ -105,8 +112,8 @@ export class AuthService {
       emailVerifiedAt: null,
     });
 
-    await this.sendVerificationEmail(user);
-    this.audit.record({
+    const delivery = await this.sendVerificationEmail(user);
+    await this.audit.record({
       actorId: user.id,
       action: 'auth.register',
       resourceType: 'user',
@@ -115,12 +122,15 @@ export class AuthService {
     });
 
     return {
-      message: 'Account created. Please check your email for a verification link.',
+      message: delivery.delivered
+        ? 'Account created. Please check your email for a verification link.'
+        : 'Account created, but email delivery failed in this environment.',
       user: serializeUser(user),
+      email_delivery: delivery,
     };
   }
 
-  verifyEmail(rawToken: string): { message: string } {
+  async verifyEmail(rawToken: string): Promise<{ message: string }> {
     if (!rawToken || rawToken.length < 16) {
       throw new AppError({
         code: 'auth.token_invalid',
@@ -129,7 +139,7 @@ export class AuthService {
       });
     }
     const tokenHash = hashOpaqueToken(rawToken);
-    const consumed = this.repo.consumeEmailToken(tokenHash, 'verify_email');
+    const consumed = await this.repo.consumeEmailToken(tokenHash, 'verify_email');
     if (!consumed) {
       throw new AppError({
         code: 'auth.token_invalid',
@@ -138,8 +148,8 @@ export class AuthService {
       });
     }
 
-    this.repo.markEmailVerified(consumed.user_id);
-    this.audit.record({
+    await this.repo.markEmailVerified(consumed.user_id);
+    await this.audit.record({
       actorId: consumed.user_id,
       action: 'auth.verify_email',
       resourceType: 'user',
@@ -151,13 +161,13 @@ export class AuthService {
 
   async resendVerification(rawEmail: string): Promise<{ message: string }> {
     const email = normalizeEmail(rawEmail);
-    const user = this.repo.findUserByEmail(email);
+    const user = await this.repo.findUserByEmail(email);
     if (!user || user.status !== 'active' || user.email_verified_at) {
       // Uniform timing & response (ER-003)
       await dummyPasswordWork();
     } else {
       await this.sendVerificationEmail(user);
-      this.audit.record({
+      await this.audit.record({
         actorId: user.id,
         action: 'auth.resend_verification',
         resourceType: 'user',
@@ -166,16 +176,95 @@ export class AuthService {
       });
     }
     return {
-      message: 'If an eligible unverified account exists for that email, a verification link has been sent.',
+      message:
+        'If an eligible unverified account exists for that email, a verification link has been sent.',
     };
+  }
+
+  async issueSessionForUser(user: UserRow) {
+    const accessToken = await signAccessToken({
+      sub: user.id,
+      role: user.role,
+      status: user.status,
+    });
+    const rawRefresh = generateOpaqueToken();
+    const familyId = crypto.randomUUID();
+    await this.repo.createRefreshToken({
+      id: crypto.randomUUID(),
+      userId: user.id,
+      familyId,
+      tokenHash: hashOpaqueToken(rawRefresh),
+      expiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
+    });
+
+    return {
+      access_token: accessToken,
+      refresh_token: rawRefresh,
+      user: serializeUser(user),
+    };
+  }
+
+  async loginWithFirebaseIdToken(idToken: string) {
+    if (!idToken || idToken.trim().length < 20) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Invalid Google sign-in token.',
+        statusCode: 401,
+      });
+    }
+
+    let decoded;
+    try {
+      decoded = await adminAuth.verifyIdToken(idToken.trim());
+    } catch {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Google sign-in verification failed. Please try again.',
+        statusCode: 401,
+      });
+    }
+
+    if (!decoded.email) {
+      throw new AppError({
+        code: 'auth.token_invalid',
+        message: 'Google account did not provide an email address.',
+        statusCode: 400,
+      });
+    }
+
+    const user = await upsertFirebaseUser({
+      uid: decoded.uid,
+      email: decoded.email,
+      displayName: typeof decoded.name === 'string' ? decoded.name : undefined,
+      emailVerified: Boolean(decoded.email_verified),
+    });
+
+    if (user.status !== 'active') {
+      throw new AppError({
+        code: 'auth.forbidden',
+        message: 'Account is unavailable or suspended.',
+        statusCode: 403,
+      });
+    }
+
+    const session = await this.issueSessionForUser(user);
+    await this.audit.record({
+      actorId: user.id,
+      action: 'auth.firebase_login',
+      resourceType: 'user',
+      resourceId: user.id,
+      outcome: 'success',
+    });
+
+    return session;
   }
 
   async login(input: { email: string; password: string }) {
     const email = normalizeEmail(input.email);
-    const user = this.repo.findUserByEmail(email);
+    const user = await this.repo.findUserByEmail(email);
     if (!user || user.status !== 'active') {
       await dummyPasswordWork();
-      this.audit.record({
+      await this.audit.record({
         actorId: user?.id ?? null,
         action: 'auth.login',
         resourceType: 'user',
@@ -189,9 +278,25 @@ export class AuthService {
       });
     }
 
+    if (!user.password_hash) {
+      await dummyPasswordWork();
+      await this.audit.record({
+        actorId: user.id,
+        action: 'auth.login',
+        resourceType: 'user',
+        resourceId: user.id,
+        outcome: 'failure',
+      });
+      throw new AppError({
+        code: 'auth.invalid_credentials',
+        message: 'This account uses Google Sign-In. Please continue with Google.',
+        statusCode: 401,
+      });
+    }
+
     const ok = await verifyPassword(input.password, user.password_hash);
     if (!ok) {
-      this.audit.record({
+      await this.audit.record({
         actorId: user.id,
         action: 'auth.login',
         resourceType: 'user',
@@ -205,22 +310,8 @@ export class AuthService {
       });
     }
 
-    const accessToken = await signAccessToken({
-      sub: user.id,
-      role: user.role,
-      status: user.status,
-    });
-    const rawRefresh = generateOpaqueToken();
-    const familyId = crypto.randomUUID();
-    this.repo.createRefreshToken({
-      id: crypto.randomUUID(),
-      userId: user.id,
-      familyId,
-      tokenHash: hashOpaqueToken(rawRefresh),
-      expiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
-    });
-
-    this.audit.record({
+    const session = await this.issueSessionForUser(user);
+    await this.audit.record({
       actorId: user.id,
       action: 'auth.login',
       resourceType: 'user',
@@ -228,11 +319,7 @@ export class AuthService {
       outcome: 'success',
     });
 
-    return {
-      access_token: accessToken,
-      refresh_token: rawRefresh,
-      user: serializeUser(user),
-    };
+    return session;
   }
 
   async refresh(rawRefresh: string | undefined) {
@@ -243,7 +330,7 @@ export class AuthService {
         statusCode: 401,
       });
     }
-    const existing = this.repo.findRefreshTokenByHash(hashOpaqueToken(rawRefresh));
+    const existing = await this.repo.findRefreshTokenByHash(hashOpaqueToken(rawRefresh));
     if (!existing) {
       throw new AppError({
         code: 'auth.token_invalid',
@@ -252,10 +339,9 @@ export class AuthService {
       });
     }
 
-    // Reuse detection: if a rotated/revoked token is re-used, revoke the entire token family!
     if (existing.revoked_at) {
-      this.repo.revokeRefreshFamily(existing.family_id);
-      this.audit.record({
+      await this.repo.revokeRefreshFamily(existing.family_id);
+      await this.audit.record({
         actorId: existing.user_id,
         action: 'auth.refresh_reuse_detected',
         resourceType: 'refresh_family',
@@ -277,9 +363,9 @@ export class AuthService {
       });
     }
 
-    const user = this.repo.findUserById(existing.user_id);
+    const user = await this.repo.findUserById(existing.user_id);
     if (!user || user.status !== 'active') {
-      this.repo.revokeRefreshFamily(existing.family_id);
+      await this.repo.revokeRefreshFamily(existing.family_id);
       throw new AppError({
         code: 'auth.forbidden',
         message: 'Account is suspended or deactivated.',
@@ -289,21 +375,17 @@ export class AuthService {
 
     const newRefresh = generateOpaqueToken();
     const newId = crypto.randomUUID();
-    this.db.exec('BEGIN;');
-    try {
-      this.repo.createRefreshToken({
+    await this.db.transaction(async (tx) => {
+      const txRepo = new AuthRepository(tx);
+      await txRepo.createRefreshToken({
         id: newId,
         userId: user.id,
         familyId: existing.family_id,
         tokenHash: hashOpaqueToken(newRefresh),
         expiresAt: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
       });
-      this.repo.rotateRefreshToken(existing.id, newId);
-      this.db.exec('COMMIT;');
-    } catch (err) {
-      this.db.exec('ROLLBACK;');
-      throw err;
-    }
+      await txRepo.rotateRefreshToken(existing.id, newId);
+    });
 
     const accessToken = await signAccessToken({
       sub: user.id,
@@ -318,12 +400,12 @@ export class AuthService {
     };
   }
 
-  logout(rawRefresh: string | undefined, actorId?: string): void {
+  async logout(rawRefresh: string | undefined, actorId?: string): Promise<void> {
     if (rawRefresh) {
-      const existing = this.repo.findRefreshTokenByHash(hashOpaqueToken(rawRefresh));
+      const existing = await this.repo.findRefreshTokenByHash(hashOpaqueToken(rawRefresh));
       if (existing) {
-        this.repo.revokeRefreshFamily(existing.family_id);
-        this.audit.record({
+        await this.repo.revokeRefreshFamily(existing.family_id);
+        await this.audit.record({
           actorId: actorId ?? existing.user_id,
           action: 'auth.logout',
           resourceType: 'refresh_family',
@@ -336,14 +418,14 @@ export class AuthService {
 
   async requestPasswordReset(rawEmail: string): Promise<{ message: string }> {
     const email = normalizeEmail(rawEmail);
-    const user = this.repo.findUserByEmail(email);
+    const user = await this.repo.findUserByEmail(email);
     if (!user || user.status !== 'active') {
       await dummyPasswordWork();
     } else {
       const rawToken = generateOpaqueToken();
       const expiresAt = new Date(Date.now() + RESET_TTL_MS).toISOString();
-      this.repo.invalidateEmailTokens(user.id, 'reset_password');
-      this.repo.createEmailToken({
+      await this.repo.invalidateEmailTokens(user.id, 'reset_password');
+      await this.repo.createEmailToken({
         userId: user.id,
         purpose: 'reset_password',
         tokenHash: hashOpaqueToken(rawToken),
@@ -358,7 +440,7 @@ export class AuthService {
         actionUrl,
         purpose: 'reset_password',
       });
-      this.audit.record({
+      await this.audit.record({
         actorId: user.id,
         action: 'auth.password_reset_request',
         resourceType: 'user',
@@ -367,12 +449,16 @@ export class AuthService {
       });
     }
     return {
-      message: 'If an eligible account exists for that email, a password reset link has been sent.',
+      message:
+        'If an eligible account exists for that email, a password reset link has been sent.',
     };
   }
 
-  async confirmPasswordReset(input: { token: string; newPassword: string }): Promise<{ message: string }> {
-    validatePasswordPolicy(input.newPassword, this.getMinPasswordLen());
+  async confirmPasswordReset(input: {
+    token: string;
+    newPassword: string;
+  }): Promise<{ message: string }> {
+    validatePasswordPolicy(input.newPassword, await this.getMinPasswordLen());
     if (!input.token || input.token.length < 16) {
       throw new AppError({
         code: 'auth.token_invalid',
@@ -380,7 +466,10 @@ export class AuthService {
         statusCode: 400,
       });
     }
-    const consumed = this.repo.consumeEmailToken(hashOpaqueToken(input.token), 'reset_password');
+    const consumed = await this.repo.consumeEmailToken(
+      hashOpaqueToken(input.token),
+      'reset_password'
+    );
     if (!consumed) {
       throw new AppError({
         code: 'auth.token_invalid',
@@ -390,18 +479,14 @@ export class AuthService {
     }
 
     const newHash = await hashPassword(input.newPassword);
-    this.db.exec('BEGIN;');
-    try {
-      this.repo.updatePasswordHash(consumed.user_id, newHash);
-      this.repo.invalidateEmailTokens(consumed.user_id, 'reset_password');
-      this.repo.revokeAllRefreshTokensForUser(consumed.user_id);
-      this.db.exec('COMMIT;');
-    } catch (err) {
-      this.db.exec('ROLLBACK;');
-      throw err;
-    }
+    await this.db.transaction(async (tx) => {
+      const txRepo = new AuthRepository(tx);
+      await txRepo.updatePasswordHash(consumed.user_id, newHash);
+      await txRepo.invalidateEmailTokens(consumed.user_id, 'reset_password');
+      await txRepo.revokeAllRefreshTokensForUser(consumed.user_id);
+    });
 
-    this.audit.record({
+    await this.audit.record({
       actorId: consumed.user_id,
       action: 'auth.password_reset_confirm',
       resourceType: 'user',
@@ -419,7 +504,7 @@ export class AuthService {
     currentPassword: string;
     newPassword: string;
   }): Promise<{ message: string }> {
-    const user = this.repo.findUserById(input.userId);
+    const user = await this.repo.findUserById(input.userId);
     if (!user) {
       throw new AppError({ code: 'resource.not_found', message: 'User not found.', statusCode: 404 });
     }
@@ -432,11 +517,11 @@ export class AuthService {
         statusCode: 401,
       });
     }
-    validatePasswordPolicy(input.newPassword, this.getMinPasswordLen());
+    validatePasswordPolicy(input.newPassword, await this.getMinPasswordLen());
     const newHash = await hashPassword(input.newPassword);
-    this.repo.updatePasswordHash(user.id, newHash);
-    this.repo.revokeAllRefreshTokensForUser(user.id);
-    this.audit.record({
+    await this.repo.updatePasswordHash(user.id, newHash);
+    await this.repo.revokeAllRefreshTokensForUser(user.id);
+    await this.audit.record({
       actorId: user.id,
       action: 'auth.change_password',
       resourceType: 'user',
@@ -446,8 +531,11 @@ export class AuthService {
     return { message: 'Password updated successfully.' };
   }
 
-  getAdminBootstrapStatus(): { needs_bootstrap: boolean; passcode_required: boolean } {
-    const adminCount = this.repo.countAdmins();
+  async getAdminBootstrapStatus(): Promise<{
+    needs_bootstrap: boolean;
+    passcode_required: boolean;
+  }> {
+    const adminCount = await this.repo.countAdmins();
     const settings = getSettings();
     return {
       needs_bootstrap: adminCount === 0,
@@ -462,7 +550,7 @@ export class AuthService {
     passcode?: string;
   }) {
     const settings = getSettings();
-    const adminCount = this.repo.countAdmins();
+    const adminCount = await this.repo.countAdmins();
     if (adminCount > 0) {
       throw new AppError({
         code: 'auth.forbidden',
@@ -485,8 +573,8 @@ export class AuthService {
     }
 
     const email = normalizeEmail(input.email);
-    validatePasswordPolicy(input.password, this.getMinPasswordLen());
-    const existing = this.repo.findUserByEmail(email);
+    validatePasswordPolicy(input.password, await this.getMinPasswordLen());
+    const existing = await this.repo.findUserByEmail(email);
     if (existing) {
       throw new AppError({
         code: 'validation.invalid_field',
@@ -497,7 +585,7 @@ export class AuthService {
     }
 
     const passwordHash = await hashPassword(input.password);
-    const adminUser = this.repo.createUser({
+    const adminUser = await this.repo.createUser({
       id: crypto.randomUUID(),
       emailNormalized: email,
       displayName: (input.displayName || 'Platform Admin').trim().slice(0, 80),
@@ -506,7 +594,7 @@ export class AuthService {
       emailVerifiedAt: new Date().toISOString(),
     });
 
-    this.audit.record({
+    await this.audit.record({
       actorId: adminUser.id,
       action: 'admin.bootstrap_claimed',
       resourceType: 'user',

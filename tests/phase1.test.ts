@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createApiApp } from '../server/app.ts';
 import { resetSettingsCache } from '../server/core/config.ts';
-import { closeAppDb, getAppDb } from '../server/db/database.ts';
+import { closeAppDb, getAppDb, translatePlaceholders } from '../server/db/database.ts';
 import { formatLogEntry, registerSecretForRedaction } from '../server/core/logger.ts';
 import {
   buildOwnerFileKey,
@@ -70,17 +70,32 @@ describe('Phase 1 · Platform Foundation', () => {
     expect(line).not.toContain('SUPER_SECRET_RUNTIME_TOKEN_987654');
   });
 
-  it('enforces append-only triggers on audit_events', () => {
+  it('enforces append-only triggers on audit_events and translates SQL placeholders safely', async () => {
     const db = getAppDb();
-    db.prepare(
+    await db.run(
       `INSERT INTO audit_events (id, actor_id, action, resource_type, resource_id, outcome, correlation_id, metadata_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run('aud_1', null, 'test.event', 'system', '1', 'success', 'corr-1', '{}', new Date().toISOString());
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      'aud_1',
+      null,
+      'test.event',
+      'system',
+      '1',
+      'success',
+      'corr-1',
+      '{}',
+      new Date().toISOString()
+    );
 
-    expect(() => db.prepare("UPDATE audit_events SET outcome = 'modified' WHERE id = 'aud_1'").run()).toThrow(
+    await expect(
+      db.run("UPDATE audit_events SET outcome = 'modified' WHERE id = 'aud_1'")
+    ).rejects.toThrow(/append-only/);
+    await expect(db.run("DELETE FROM audit_events WHERE id = 'aud_1'")).rejects.toThrow(
       /append-only/
     );
-    expect(() => db.prepare("DELETE FROM audit_events WHERE id = 'aud_1'").run()).toThrow(/append-only/);
+
+    expect(
+      translatePlaceholders("SELECT * FROM users WHERE note = 'what?' AND id = ? -- skip ?\nAND active = ?")
+    ).toBe("SELECT * FROM users WHERE note = 'what?' AND id = $1 -- skip ?\nAND active = $2");
   });
 
   it('prevents path traversal in object storage and validates expiring download tokens', () => {
@@ -100,5 +115,27 @@ describe('Phase 1 · Platform Foundation', () => {
     const decoded = verifyExpiringDownloadToken(token);
     expect(decoded.ownerId).toBe('user_1');
     expect(decoded.resourceId).toBe('file_1');
+  });
+
+  it('prefers CUSTOM_GEMINI_API_KEY over reserved GEMINI_API_KEY when set', async () => {
+    const { getSettings } = await import('../server/core/config.ts');
+    const prevCustom = process.env.CUSTOM_GEMINI_API_KEY;
+    const prevReserved = process.env.GEMINI_API_KEY;
+    try {
+      process.env.GEMINI_API_KEY = 'AIzaReservedAccountKey123456';
+      process.env.CUSTOM_GEMINI_API_KEY = 'AIzaOtherAccountCustomKey987654';
+      resetSettingsCache();
+      expect(getSettings().geminiApiKey).toBe('AIzaOtherAccountCustomKey987654');
+
+      delete process.env.CUSTOM_GEMINI_API_KEY;
+      resetSettingsCache();
+      expect(getSettings().geminiApiKey).toBe('AIzaReservedAccountKey123456');
+    } finally {
+      if (prevCustom === undefined) delete process.env.CUSTOM_GEMINI_API_KEY;
+      else process.env.CUSTOM_GEMINI_API_KEY = prevCustom;
+      if (prevReserved === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevReserved;
+      resetSettingsCache();
+    }
   });
 });

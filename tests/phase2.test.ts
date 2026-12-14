@@ -63,13 +63,11 @@ describe('Phase 2 · Authentication and User Management', () => {
 
     // Ensure no plaintext password stored in DB
     const db = getAppDb();
-    const userRow = db
-      .prepare('SELECT email_normalized, password_hash, email_verified_at FROM users WHERE email_normalized = ?')
-      .get('alice@example.com') as {
+    const userRow = (await db.get<{
       email_normalized: string;
       password_hash: string;
       email_verified_at: string | null;
-    };
+    }>('SELECT email_normalized, password_hash, email_verified_at FROM users WHERE email_normalized = ?', 'alice@example.com'))!;
     expect(userRow.email_normalized).toBe('alice@example.com');
     expect(userRow.password_hash.startsWith('scrypt$')).toBe(true);
     expect(userRow.password_hash).not.toContain('SecurePassword123!');
@@ -277,6 +275,49 @@ describe('Phase 2 · Authentication and User Management', () => {
     } finally {
       if (prevKey === undefined) delete process.env.RESEND_API_KEY;
       else process.env.RESEND_API_KEY = prevKey;
+      if (prevFrom === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = prevFrom;
+      resetSettingsCache();
+    }
+  });
+
+  it('sends transactional email to any recipient via SMTP when SMTP_USER and SMTP_PASS are configured', async () => {
+    const sentMails: Array<{ from: string; to: string; subject: string }> = [];
+    const mockSmtp = {
+      async sendMail(mail: { from: string; to: string; subject: string }) {
+        sentMails.push({ from: mail.from, to: mail.to, subject: mail.subject });
+        return { messageId: 'smtp_msg_1' };
+      },
+    };
+
+    const prevUser = process.env.SMTP_USER;
+    const prevPass = process.env.SMTP_PASS;
+    const prevFrom = process.env.EMAIL_FROM;
+    try {
+      process.env.SMTP_USER = 'muhammadjaved.tech5@gmail.com';
+      process.env.SMTP_PASS = 'abcdefghijklmnop';
+      process.env.EMAIL_FROM = 'IntelliData-AI <onboarding@resend.dev>';
+      resetSettingsCache();
+
+      const adapter = new EmailAdapter(getAppDb(), undefined, mockSmtp);
+      const res = await adapter.sendTransactionalEmail({
+        to: 'another.user@gmail.com',
+        subject: 'Verify your IntelliData-AI email address',
+        bodyText: 'Verify link: https://example.com/verify-email?token=abc',
+        actionUrl: 'https://example.com/verify-email?token=abc',
+        purpose: 'verify_email',
+      });
+
+      expect(res.delivered).toBe(true);
+      expect(res.mode).toBe('smtp');
+      expect(sentMails).toHaveLength(1);
+      expect(sentMails[0].from).toBe('IntelliData-AI <muhammadjaved.tech5@gmail.com>');
+      expect(sentMails[0].to).toBe('another.user@gmail.com');
+    } finally {
+      if (prevUser === undefined) delete process.env.SMTP_USER;
+      else process.env.SMTP_USER = prevUser;
+      if (prevPass === undefined) delete process.env.SMTP_PASS;
+      else process.env.SMTP_PASS = prevPass;
       if (prevFrom === undefined) delete process.env.EMAIL_FROM;
       else process.env.EMAIL_FROM = prevFrom;
       resetSettingsCache();

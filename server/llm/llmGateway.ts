@@ -1,8 +1,8 @@
 import { GoogleGenAI } from '@google/genai';
-import type { DatabaseSync } from 'node:sqlite';
 import type { ZodType } from 'zod';
 import { getSettings } from '../core/config.ts';
 import { AppError } from '../core/errors.ts';
+import type { AppDb } from '../db/database.ts';
 import { AI_PROCESSING_SCOPE, ConsentsRepository } from './consentsRepo.ts';
 import {
   LlmRegistryRepository,
@@ -149,7 +149,7 @@ export class LlmGateway {
   private readonly registryRepo: LlmRegistryRepository;
   private readonly transport: LlmTransport;
 
-  constructor(db: DatabaseSync, transport?: LlmTransport) {
+  constructor(db: AppDb, transport?: LlmTransport) {
     this.consentsRepo = new ConsentsRepository(db);
     this.registryRepo = new LlmRegistryRepository(db);
     this.transport = transport ?? defaultGeminiTransport;
@@ -172,7 +172,7 @@ export class LlmGateway {
     outputTokens: number;
     latencyMs: number;
   }> {
-    const candidates = this.registryRepo.selectCandidates(params.taskClass);
+    const candidates = await this.registryRepo.selectCandidates(params.taskClass);
     if (candidates.length === 0) {
       throw new AppError({
         code: 'llm.provider_unavailable',
@@ -185,7 +185,7 @@ export class LlmGateway {
     // Strict Consent Gate before dispatching to any external model provider
     const requiresExternalConsent = candidates.some((c) => c.provider.data_class === 'external');
     if (requiresExternalConsent) {
-      const consent = this.consentsRepo.getActiveConsent(params.userId, AI_PROCESSING_SCOPE);
+      const consent = await this.consentsRepo.getActiveConsent(params.userId, AI_PROCESSING_SCOPE);
       if (!consent) {
         throw new AppError({
           code: 'consent.required',
@@ -202,7 +202,7 @@ export class LlmGateway {
 
     for (const candidate of candidates) {
       if (candidate.provider.data_class === 'external') {
-        const consent = this.consentsRepo.getActiveConsent(params.userId, AI_PROCESSING_SCOPE);
+        const consent = await this.consentsRepo.getActiveConsent(params.userId, AI_PROCESSING_SCOPE);
         if (!consent) continue;
       }
 
@@ -253,7 +253,7 @@ export class LlmGateway {
           }
 
           recordProviderSuccess(candidate.provider.id);
-          this.registryRepo.recordCallMetadata({
+          await this.registryRepo.recordCallMetadata({
             taskId: params.taskId,
             providerId: candidate.provider.id,
             modelId: candidate.model.id,
@@ -276,7 +276,7 @@ export class LlmGateway {
         } catch (err) {
           const latencyMs = Date.now() - started;
           const errCode = err instanceof AppError ? err.code : 'llm.provider_unavailable';
-          const callId = this.registryRepo.recordCallMetadata({
+          const callId = await this.registryRepo.recordCallMetadata({
             taskId: params.taskId,
             providerId: candidate.provider.id,
             modelId: candidate.model.id,

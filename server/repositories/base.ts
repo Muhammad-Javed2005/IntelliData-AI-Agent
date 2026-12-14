@@ -1,14 +1,14 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { AppError } from '../core/errors.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 
 /**
  * OwnerScopedRepository enforces mandatory tenant/owner isolation (FR-094, TRD §4.1).
  * Unscoped reads of user-owned resources are rejected; cross-owner access returns `resource.not_found`.
  */
 export abstract class OwnerScopedRepository {
-  protected readonly db: DatabaseSync;
+  protected readonly db: AppDbExecutor;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     this.db = db;
   }
 

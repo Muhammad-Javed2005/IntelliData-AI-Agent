@@ -1,11 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiRequest, attemptTokenRefresh, setAccessToken } from '../lib/api';
+import { logOut as firebaseSignOut } from '../lib/firebase';
 import type { UserProfile } from '../types/api';
 
 interface AuthContextValue {
   user: UserProfile | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<UserProfile>;
+  loginWithFirebaseToken: (idToken: string) => Promise<UserProfile>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   setUserDirect: (user: UserProfile | null, token?: string | null) => void;
@@ -58,12 +60,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   };
 
+  const loginWithFirebaseToken = async (idToken: string): Promise<UserProfile> => {
+    const res = await apiRequest<{ access_token: string; user: UserProfile }>('/v1/auth/firebase', {
+      method: 'POST',
+      body: JSON.stringify({ id_token: idToken }),
+      skipAuthRefresh: true,
+    });
+    setAccessToken(res.access_token);
+    setUser(res.user);
+    return res.user;
+  };
+
   const logout = async () => {
     try {
       await apiRequest<void>('/v1/auth/logout', { method: 'POST', skipAuthRefresh: true });
     } catch {
       // Ignore network errors on logout
     } finally {
+      await firebaseSignOut().catch(() => {});
       setAccessToken(null);
       setUser(null);
     }
@@ -75,7 +89,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshUser, setUserDirect }}>
+    <AuthContext.Provider
+      value={{ user, loading, login, loginWithFirebaseToken, logout, refreshUser, setUserDirect }}
+    >
       {children}
     </AuthContext.Provider>
   );

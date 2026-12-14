@@ -14,10 +14,10 @@ export function createProposalsRouter(): express.Router {
   const router = express.Router();
   router.use(requireAuth, requireVerified);
 
-  router.get('/:id', (req: AuthenticatedRequest, res, next) => {
+  router.get('/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const repo = new ProposalsRepository(getAppDb());
-      const p = repo.getForOwner(req.user!.id, req.params.id);
+      const p = await repo.getForOwner(req.user!.id, req.params.id);
       res.json({
         proposal: {
           id: p.id,
@@ -64,10 +64,10 @@ export function createProposalsRouter(): express.Router {
     }
   });
 
-  router.post('/:id/reject', (req: AuthenticatedRequest, res, next) => {
+  router.post('/:id/reject', async (req: AuthenticatedRequest, res, next) => {
     try {
       const executor = new SqlExecutor(getAppDb());
-      const proposal = executor.rejectWriteProposal(req.user!.id, req.params.id);
+      const proposal = await executor.rejectWriteProposal(req.user!.id, req.params.id);
       res.json({ proposal });
     } catch (err) {
       next(err);

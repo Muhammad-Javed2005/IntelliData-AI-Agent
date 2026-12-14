@@ -1,5 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { AppError } from '../core/errors.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 import { FilesRepository } from '../files/filesRepo.ts';
 import type { DatasetProfile } from '../../src/types/api.ts';
 import { compileExpression } from './expressionParser.ts';
@@ -11,13 +11,13 @@ export interface ValidatedEtlResult {
   inputDatasetIds: string[];
 }
 
-export function validateTransformPlan(params: {
-  db: DatabaseSync;
+export async function validateTransformPlan(params: {
+  db: AppDbExecutor;
   ownerId: string;
   primaryDatasetId: string;
   primaryProfile: DatasetProfile;
   rawPlan: unknown;
-}): ValidatedEtlResult {
+}): Promise<ValidatedEtlResult> {
   const parsed = TransformPlanSchema.safeParse(params.rawPlan);
   if (!parsed.success) {
     throw new AppError({
@@ -105,7 +105,7 @@ export function validateTransformPlan(params: {
       }
       case 'join': {
         requireCol(step.left_on, 'join');
-        const rightDs = filesRepo.getDatasetForOwner(params.ownerId, step.right_dataset_id);
+        const rightDs = await filesRepo.getDatasetForOwner(params.ownerId, step.right_dataset_id);
         const rightProf = JSON.parse(rightDs.profile_json) as DatasetProfile;
         const rightCols = new Set(rightProf.columns.map((c) => c.name));
         if (!rightCols.has(step.right_on)) {

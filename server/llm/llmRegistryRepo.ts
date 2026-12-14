@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { AppDbExecutor } from '../db/database.ts';
 
 export type LlmTaskClass =
   | 'routing'
@@ -37,47 +37,43 @@ export interface ResolvedModelCandidate {
 }
 
 export class LlmRegistryRepository {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDbExecutor;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     this.db = db;
   }
 
-  listProviders(): LlmProviderRow[] {
-    return this.db
-      .prepare('SELECT * FROM llm_providers ORDER BY created_at ASC')
-      .all() as unknown as LlmProviderRow[];
+  async listProviders(): Promise<LlmProviderRow[]> {
+    return this.db.all<LlmProviderRow>('SELECT * FROM llm_providers ORDER BY created_at ASC');
   }
 
-  listModels(): Array<LlmModelRow & { provider_name: string; provider_enabled: number; data_class: string }> {
-    return this.db
-      .prepare(
-        `SELECT m.*, p.name AS provider_name, p.enabled AS provider_enabled, p.data_class
-         FROM llm_models m
-         JOIN llm_providers p ON p.id = m.provider_id
-         ORDER BY m.is_default DESC, m.model_name ASC`
-      )
-      .all() as unknown as Array<
+  async listModels(): Promise<
+    Array<LlmModelRow & { provider_name: string; provider_enabled: number; data_class: string }>
+  > {
+    return this.db.all<
       LlmModelRow & { provider_name: string; provider_enabled: number; data_class: string }
-    >;
+    >(
+      `SELECT m.*, p.name AS provider_name, p.enabled AS provider_enabled, p.data_class
+       FROM llm_models m
+       JOIN llm_providers p ON p.id = m.provider_id
+       ORDER BY m.is_default DESC, m.model_name ASC`
+    );
   }
 
-  selectCandidates(taskClass: LlmTaskClass): ResolvedModelCandidate[] {
-    const rows = this.db
-      .prepare(
-        `SELECT
-           m.id AS m_id, m.provider_id AS m_provider_id, m.model_name AS m_model_name,
-           m.task_classes_json AS m_task_classes_json, m.capabilities_json AS m_capabilities_json,
-           m.timeout_ms AS m_timeout_ms, m.max_retries AS m_max_retries, m.cost_tier AS m_cost_tier,
-           m.enabled AS m_enabled, m.is_default AS m_is_default,
-           p.id AS p_id, p.name AS p_name, p.kind AS p_kind, p.base_url_ref AS p_base_url_ref,
-           p.data_class AS p_data_class, p.enabled AS p_enabled, p.created_at AS p_created_at
-         FROM llm_models m
-         JOIN llm_providers p ON p.id = m.provider_id
-         WHERE m.enabled = 1 AND p.enabled = 1
-         ORDER BY m.is_default DESC, m.id ASC`
-      )
-      .all() as Array<Record<string, unknown>>;
+  async selectCandidates(taskClass: LlmTaskClass): Promise<ResolvedModelCandidate[]> {
+    const rows = await this.db.all<Record<string, unknown>>(
+      `SELECT
+         m.id AS m_id, m.provider_id AS m_provider_id, m.model_name AS m_model_name,
+         m.task_classes_json AS m_task_classes_json, m.capabilities_json AS m_capabilities_json,
+         m.timeout_ms AS m_timeout_ms, m.max_retries AS m_max_retries, m.cost_tier AS m_cost_tier,
+         m.enabled AS m_enabled, m.is_default AS m_is_default,
+         p.id AS p_id, p.name AS p_name, p.kind AS p_kind, p.base_url_ref AS p_base_url_ref,
+         p.data_class AS p_data_class, p.enabled AS p_enabled, p.created_at AS p_created_at
+       FROM llm_models m
+       JOIN llm_providers p ON p.id = m.provider_id
+       WHERE m.enabled = 1 AND p.enabled = 1
+       ORDER BY m.is_default DESC, m.id ASC`
+    );
 
     const candidates: ResolvedModelCandidate[] = [];
     for (const r of rows) {
@@ -110,7 +106,7 @@ export class LlmRegistryRepository {
     return candidates;
   }
 
-  recordCallMetadata(params: {
+  async recordCallMetadata(params: {
     taskId: string;
     providerId: string;
     modelId: string;
@@ -120,39 +116,41 @@ export class LlmRegistryRepository {
     latencyMs: number;
     fallbackFromId?: string | null;
     errorCode?: string | null;
-  }): string {
+  }): Promise<string> {
     const id = crypto.randomUUID();
-    this.db
-      .prepare(
-        `INSERT INTO llm_calls
-         (id, task_id, provider_id, model_id, prompt_version, input_tokens, output_tokens, latency_ms, fallback_from_id, error_code, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        params.taskId,
-        params.providerId,
-        params.modelId,
-        params.promptVersion,
-        params.inputTokens,
-        params.outputTokens,
-        params.latencyMs,
-        params.fallbackFromId ?? null,
-        params.errorCode ?? null,
-        new Date().toISOString()
-      );
+    await this.db.run(
+      `INSERT INTO llm_calls
+       (id, task_id, provider_id, model_id, prompt_version, input_tokens, output_tokens, latency_ms, fallback_from_id, error_code, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      params.taskId,
+      params.providerId,
+      params.modelId,
+      params.promptVersion,
+      params.inputTokens,
+      params.outputTokens,
+      params.latencyMs,
+      params.fallbackFromId ?? null,
+      params.errorCode ?? null,
+      new Date().toISOString()
+    );
     return id;
   }
 
-  updateProviderEnabled(providerId: string, enabled: boolean): void {
-    this.db
-      .prepare('UPDATE llm_providers SET enabled = ? WHERE id = ?')
-      .run(enabled ? 1 : 0, providerId);
+  async updateProviderEnabled(providerId: string, enabled: boolean): Promise<void> {
+    await this.db.run(
+      'UPDATE llm_providers SET enabled = ? WHERE id = ?',
+      enabled ? 1 : 0,
+      providerId
+    );
   }
 
-  updateModel(modelId: string, patch: { enabled?: boolean; isDefault?: boolean; timeoutMs?: number }): void {
+  async updateModel(
+    modelId: string,
+    patch: { enabled?: boolean; isDefault?: boolean; timeoutMs?: number }
+  ): Promise<void> {
     if (patch.isDefault) {
-      this.db.prepare('UPDATE llm_models SET is_default = 0').run();
+      await this.db.run('UPDATE llm_models SET is_default = 0');
     }
     const sets: string[] = [];
     const vals: Array<number | string> = [];
@@ -170,6 +168,6 @@ export class LlmRegistryRepository {
     }
     if (sets.length === 0) return;
     vals.push(modelId);
-    this.db.prepare(`UPDATE llm_models SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    await this.db.run(`UPDATE llm_models SET ${sets.join(', ')} WHERE id = ?`, ...vals);
   }
 }

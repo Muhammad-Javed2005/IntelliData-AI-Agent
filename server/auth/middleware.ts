@@ -1,4 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
+import { upsertFirebaseUser } from '../../src/db/users.ts';
+import { adminAuth } from '../../src/lib/firebase-admin.ts';
 import { AppError } from '../core/errors.ts';
 import { getAppDb } from '../db/database.ts';
 import { AuthRepository, type UserRow } from './authRepo.ts';
@@ -31,9 +33,28 @@ export async function requireAuth(
       });
     }
 
-    const claims = await verifyAccessToken(token);
     const repo = new AuthRepository(getAppDb());
-    const user = repo.findUserById(claims.sub);
+    let user: UserRow | undefined;
+
+    try {
+      const claims = await verifyAccessToken(token);
+      user = await repo.findUserById(claims.sub);
+    } catch (jwtErr) {
+      // Fall back to verifying a Firebase ID token directly if provided as Bearer token
+      try {
+        const decoded = await adminAuth.verifyIdToken(token);
+        if (decoded.email) {
+          user = await upsertFirebaseUser({
+            uid: decoded.uid,
+            email: decoded.email,
+            displayName: typeof decoded.name === 'string' ? decoded.name : undefined,
+            emailVerified: Boolean(decoded.email_verified),
+          });
+        }
+      } catch {
+        throw jwtErr;
+      }
+    }
 
     if (!user || user.status !== 'active') {
       throw new AppError({

@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
 import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.ts';
 import { AuditRepository } from '../audit/auditRepo.ts';
 import { AppError } from '../core/errors.ts';
 import { withResourceLock } from '../core/locks.ts';
+import type { AppDb } from '../db/database.ts';
 import { ensureSampleSqliteDb } from '../fixtures/sampleDb.ts';
 import type { DbEngineType, SchemaObject, SchemaSnapshot } from '../../src/types/api.ts';
 import { getDbAdapter, type ConnectionRuntimeTarget } from './adapters.ts';
@@ -49,20 +49,22 @@ export function serializeSnapshot(row: SchemaSnapshotRow): SchemaSnapshot {
 }
 
 export class ConnectionsService {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
   private readonly repo: ConnectionsRepository;
   private readonly audit: AuditRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDb) {
     this.db = db;
     this.repo = new ConnectionsRepository(db);
     this.audit = new AuditRepository(db);
   }
 
-  private resolveSqliteStorageKey(ownerId: string, fileId: string): string {
-    const file = this.db
-      .prepare("SELECT storage_key FROM uploaded_files WHERE id = ? AND owner_id = ? AND status = 'ready'")
-      .get(fileId, ownerId) as { storage_key: string } | undefined;
+  private async resolveSqliteStorageKey(ownerId: string, fileId: string): Promise<string> {
+    const file = await this.db.get<{ storage_key: string }>(
+      "SELECT storage_key FROM uploaded_files WHERE id = ? AND owner_id = ? AND status = 'ready'",
+      fileId,
+      ownerId
+    );
     if (!file) {
       throw new AppError({
         code: 'resource.not_found',
@@ -74,10 +76,10 @@ export class ConnectionsService {
     return file.storage_key;
   }
 
-  buildRuntimeTarget(ownerId: string, row: DbConnectionRow): ConnectionRuntimeTarget {
+  async buildRuntimeTarget(ownerId: string, row: DbConnectionRow): Promise<ConnectionRuntimeTarget> {
     let password = '';
     if (row.db_type !== 'sqlite') {
-      const secretRow = this.repo.getSecretForConnection(ownerId, row.id);
+      const secretRow = await this.repo.getSecretForConnection(ownerId, row.id);
       if (secretRow) {
         password = decryptSecretEnvelope({
           ciphertext: secretRow.ciphertext,
@@ -94,7 +96,7 @@ export class ConnectionsService {
 
     const sqliteStorageKey =
       row.db_type === 'sqlite' && row.sqlite_file_id
-        ? this.resolveSqliteStorageKey(ownerId, row.sqlite_file_id)
+        ? await this.resolveSqliteStorageKey(ownerId, row.sqlite_file_id)
         : undefined;
 
     return {
@@ -110,13 +112,13 @@ export class ConnectionsService {
     };
   }
 
-  listConnections(ownerId: string) {
-    return this.repo.listForOwner(ownerId).map(serializeConnection);
+  async listConnections(ownerId: string) {
+    return (await this.repo.listForOwner(ownerId)).map(serializeConnection);
   }
 
-  getConnection(ownerId: string, connectionId: string) {
-    const row = this.repo.getForOwner(ownerId, connectionId);
-    const snapshot = this.repo.getLatestSchemaSnapshot(ownerId, connectionId);
+  async getConnection(ownerId: string, connectionId: string) {
+    const row = await this.repo.getForOwner(ownerId, connectionId);
+    const snapshot = await this.repo.getLatestSchemaSnapshot(ownerId, connectionId);
     return {
       connection: serializeConnection(row),
       latest_snapshot: snapshot ? serializeSnapshot(snapshot) : null,
@@ -139,7 +141,7 @@ export class ConnectionsService {
     const start = Date.now();
     const sqliteStorageKey =
       input.db_type === 'sqlite' && input.sqlite_file_id
-        ? this.resolveSqliteStorageKey(ownerId, input.sqlite_file_id)
+        ? await this.resolveSqliteStorageKey(ownerId, input.sqlite_file_id)
         : undefined;
 
     const adapter = getDbAdapter(input.db_type);
@@ -177,7 +179,7 @@ export class ConnectionsService {
     const now = new Date().toISOString();
     const secretRef = input.db_type === 'sqlite' ? '' : `enc:${id}`;
 
-    const row = this.repo.create({
+    const row = await this.repo.create({
       id,
       ownerId,
       name: input.name.trim(),
@@ -194,13 +196,13 @@ export class ConnectionsService {
 
     if (input.db_type !== 'sqlite' && input.password !== undefined) {
       const env = encryptSecretEnvelope(input.password);
-      this.repo.upsertSecret({
+      await this.repo.upsertSecret({
         connectionId: id,
         ...env,
       });
     }
 
-    this.audit.record({
+    await this.audit.record({
       actorId: ownerId,
       action: 'connection.create',
       resourceType: 'db_connection',
@@ -229,29 +231,25 @@ export class ConnectionsService {
     const fullPath = resolveSafeStoragePath(storageKey);
     ensureSampleSqliteDb(fullPath);
 
-    const fs = await import('node:fs');
     const buf = fs.readFileSync(fullPath);
     const checksum = crypto.createHash('sha256').update(buf).digest('hex');
     const now = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
-    this.db
-      .prepare(
-        `INSERT INTO uploaded_files (id, owner_id, original_name, storage_key, size_bytes, content_type, file_ext, checksum, status, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)`
-      )
-      .run(
-        fileId,
-        ownerId,
-        'sample_retail.db',
-        storageKey,
-        buf.length,
-        'application/vnd.sqlite3',
-        '.db',
-        checksum,
-        expiresAt,
-        now
-      );
+    await this.db.run(
+      `INSERT INTO uploaded_files (id, owner_id, original_name, storage_key, size_bytes, content_type, file_ext, checksum, status, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)`,
+      fileId,
+      ownerId,
+      'sample_retail.db',
+      storageKey,
+      buf.length,
+      'application/vnd.sqlite3',
+      '.db',
+      checksum,
+      expiresAt,
+      now
+    );
 
     return this.createConnection(ownerId, {
       name: 'Sample Retail Analytics (SQLite)',
@@ -262,7 +260,7 @@ export class ConnectionsService {
   }
 
   async testExistingConnection(ownerId: string, connectionId: string) {
-    const row = this.repo.getForOwner(ownerId, connectionId);
+    const row = await this.repo.getForOwner(ownerId, connectionId);
     if (row.status === 'disabled') {
       throw new AppError({
         code: 'auth.forbidden',
@@ -270,24 +268,27 @@ export class ConnectionsService {
         statusCode: 403,
       });
     }
-    const target = this.buildRuntimeTarget(ownerId, row);
+    const target = await this.buildRuntimeTarget(ownerId, row);
     const adapter = getDbAdapter(row.db_type);
     const start = Date.now();
     try {
       await adapter.test(this.db, target);
-      const updated = this.repo.updateConnection(ownerId, connectionId, {
+      const updated = await this.repo.updateConnection(ownerId, connectionId, {
         status: 'available',
         lastErrorCode: null,
         lastTestedAt: new Date().toISOString(),
       });
       return { ok: true, latency_ms: Date.now() - start, connection: serializeConnection(updated) };
     } catch (err) {
-      const appErr = err instanceof AppError ? err : new AppError({
-        code: 'db.connection_failed',
-        message: 'Connection test failed.',
-        statusCode: 502,
-      });
-      this.repo.updateConnection(ownerId, connectionId, {
+      const appErr =
+        err instanceof AppError
+          ? err
+          : new AppError({
+              code: 'db.connection_failed',
+              message: 'Connection test failed.',
+              statusCode: 502,
+            });
+      await this.repo.updateConnection(ownerId, connectionId, {
         status: 'error',
         lastErrorCode: appErr.code,
         lastTestedAt: new Date().toISOString(),
@@ -309,12 +310,12 @@ export class ConnectionsService {
       status?: 'available' | 'disabled';
     }
   ) {
-    const existing = this.repo.getForOwner(ownerId, connectionId);
+    const existing = await this.repo.getForOwner(ownerId, connectionId);
     if (input.password !== undefined && existing.db_type !== 'sqlite') {
       const env = encryptSecretEnvelope(input.password);
-      this.repo.upsertSecret({ connectionId, ...env });
+      await this.repo.upsertSecret({ connectionId, ...env });
     }
-    const updated = this.repo.updateConnection(ownerId, connectionId, {
+    const updated = await this.repo.updateConnection(ownerId, connectionId, {
       name: input.name,
       host: input.host,
       port: input.port,
@@ -322,7 +323,7 @@ export class ConnectionsService {
       username: input.username,
       status: input.status,
     });
-    this.audit.record({
+    await this.audit.record({
       actorId: ownerId,
       action: 'connection.update',
       resourceType: 'db_connection',
@@ -332,25 +333,28 @@ export class ConnectionsService {
     return { connection: serializeConnection(updated) };
   }
 
-  deleteConnection(ownerId: string, connectionId: string): void {
-    this.repo.getForOwner(ownerId, connectionId);
+  async deleteConnection(ownerId: string, connectionId: string): Promise<void> {
+    await this.repo.getForOwner(ownerId, connectionId);
 
     // Fail any in-flight tasks tied to chats using this connection (P3.5)
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE tasks
-         SET status = 'failed', error_code = 'db.connection_failed',
-             error_message = 'Connection was deleted while task was in flight.',
-             finished_at = ?, updated_at = ?
-         WHERE owner_id = ?
-           AND status IN ('queued', 'running', 'awaiting_clarification', 'awaiting_confirmation')
-           AND chat_id IN (SELECT id FROM chat_sessions WHERE active_connection_id = ? AND owner_id = ?)`
-      )
-      .run(now, now, ownerId, connectionId, ownerId);
+    await this.db.run(
+      `UPDATE tasks
+       SET status = 'failed', error_code = 'db.connection_failed',
+           error_message = 'Connection was deleted while task was in flight.',
+           finished_at = ?, updated_at = ?
+       WHERE owner_id = ?
+         AND status IN ('queued', 'running', 'awaiting_clarification', 'awaiting_confirmation')
+         AND chat_id IN (SELECT id FROM chat_sessions WHERE active_connection_id = ? AND owner_id = ?)`,
+      now,
+      now,
+      ownerId,
+      connectionId,
+      ownerId
+    );
 
-    this.repo.deleteForOwner(ownerId, connectionId);
-    this.audit.record({
+    await this.repo.deleteForOwner(ownerId, connectionId);
+    await this.audit.record({
       actorId: ownerId,
       action: 'connection.delete',
       resourceType: 'db_connection',
@@ -361,7 +365,7 @@ export class ConnectionsService {
 
   async refreshSchema(ownerId: string, connectionId: string): Promise<SchemaSnapshot> {
     return withResourceLock(`connection:${connectionId}`, async () => {
-      const row = this.repo.getForOwner(ownerId, connectionId);
+      const row = await this.repo.getForOwner(ownerId, connectionId);
       if (row.status === 'disabled') {
         throw new AppError({
           code: 'auth.forbidden',
@@ -369,16 +373,16 @@ export class ConnectionsService {
           statusCode: 403,
         });
       }
-      const target = this.buildRuntimeTarget(ownerId, row);
+      const target = await this.buildRuntimeTarget(ownerId, row);
       const adapter = getDbAdapter(row.db_type);
       const objects = await adapter.discover(this.db, target);
-      const snapshot = this.repo.saveSchemaSnapshot(ownerId, connectionId, objects);
-      this.repo.updateConnection(ownerId, connectionId, {
+      const snapshot = await this.repo.saveSchemaSnapshot(ownerId, connectionId, objects);
+      await this.repo.updateConnection(ownerId, connectionId, {
         status: 'available',
         lastErrorCode: null,
         lastTestedAt: new Date().toISOString(),
       });
-      this.audit.record({
+      await this.audit.record({
         actorId: ownerId,
         action: 'connection.schema_refresh',
         resourceType: 'schema_snapshot',
@@ -390,8 +394,8 @@ export class ConnectionsService {
     });
   }
 
-  getLatestSchema(ownerId: string, connectionId: string): SchemaSnapshot | null {
-    const snap = this.repo.getLatestSchemaSnapshot(ownerId, connectionId);
+  async getLatestSchema(ownerId: string, connectionId: string): Promise<SchemaSnapshot | null> {
+    const snap = await this.repo.getLatestSchemaSnapshot(ownerId, connectionId);
     return snap ? serializeSnapshot(snap) : null;
   }
 }

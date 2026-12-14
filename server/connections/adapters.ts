@@ -2,9 +2,9 @@ import { DatabaseSync } from 'node:sqlite';
 import net from 'node:net';
 import pg from 'pg';
 import mysql from 'mysql2/promise';
-import type { DatabaseSync as AppDatabaseSync } from 'node:sqlite';
 import { resolveSafeStoragePath } from '../adapters/storage.ts';
 import { AppError } from '../core/errors.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 import { validateDatabaseDestination } from './destinationPolicy.ts';
 import { sanitizeDriverError } from './errorSanitizer.ts';
 import type { SchemaObject } from '../../src/types/api.ts';
@@ -38,22 +38,22 @@ export interface QueryExecutionResult {
 
 export interface DbAdapter {
   capabilities(): AdapterCapabilities;
-  test(appDb: AppDatabaseSync, target: ConnectionRuntimeTarget, timeoutMs?: number): Promise<void>;
-  discover(appDb: AppDatabaseSync, target: ConnectionRuntimeTarget, timeoutMs?: number): Promise<SchemaObject[]>;
+  test(appDb: AppDbExecutor, target: ConnectionRuntimeTarget, timeoutMs?: number): Promise<void>;
+  discover(appDb: AppDbExecutor, target: ConnectionRuntimeTarget, timeoutMs?: number): Promise<SchemaObject[]>;
   executeRead(
-    appDb: AppDatabaseSync,
+    appDb: AppDbExecutor,
     target: ConnectionRuntimeTarget,
     sql: string,
     timeoutMs?: number
   ): Promise<QueryExecutionResult>;
   executeWrite(
-    appDb: AppDatabaseSync,
+    appDb: AppDbExecutor,
     target: ConnectionRuntimeTarget,
     sql: string,
     timeoutMs?: number
   ): Promise<{ affectedRows: number; durationMs: number }>;
   estimateAffectedRows(
-    appDb: AppDatabaseSync,
+    appDb: AppDbExecutor,
     target: ConnectionRuntimeTarget,
     countSql: string,
     timeoutMs?: number

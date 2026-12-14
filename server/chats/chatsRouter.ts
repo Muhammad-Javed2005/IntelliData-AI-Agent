@@ -49,19 +49,19 @@ export function createChatsRouter(): express.Router {
 
   const msgLimiter = rateLimitMiddleware('chat_messages', 30, 60_000);
 
-  router.get('/', (req: AuthenticatedRequest, res, next) => {
+  router.get('/', async (req: AuthenticatedRequest, res, next) => {
     try {
       const repo = new ChatsRepository(getAppDb());
       const includeArchived = req.query.include_archived === 'true';
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-      const chats = repo.listForOwner(req.user!.id, { includeArchived, search });
+      const chats = await repo.listForOwner(req.user!.id, { includeArchived, search });
       res.json({ chats });
     } catch (err) {
       next(err);
     }
   });
 
-  router.post('/', (req: AuthenticatedRequest, res, next) => {
+  router.post('/', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = CreateChatSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -72,7 +72,7 @@ export function createChatsRouter(): express.Router {
         });
       }
       const repo = new ChatsRepository(getAppDb());
-      const chat = repo.createChat({
+      const chat = await repo.createChat({
         ownerId: req.user!.id,
         title: parsed.data.title,
         activeConnectionId: parsed.data.active_connection_id,
@@ -84,15 +84,15 @@ export function createChatsRouter(): express.Router {
     }
   });
 
-  router.get('/:id', (req: AuthenticatedRequest, res, next) => {
+  router.get('/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
       const repo = new ChatsRepository(db);
-      const chatRow = repo.getForOwner(req.user!.id, req.params.id);
-      const enriched = repo
-        .listForOwner(req.user!.id, { includeArchived: true, limit: 100 })
-        .find((c) => c.id === chatRow.id);
-      const messages = repo.listMessages(chatRow.id).map(serializeMessage);
+      const chatRow = await repo.getForOwner(req.user!.id, req.params.id);
+      const enriched = (
+        await repo.listForOwner(req.user!.id, { includeArchived: true, limit: 100 })
+      ).find((c) => c.id === chatRow.id);
+      const messages = (await repo.listMessages(chatRow.id)).map(serializeMessage);
       res.json({
         chat: enriched ?? chatRow,
         messages,
@@ -102,7 +102,7 @@ export function createChatsRouter(): express.Router {
     }
   });
 
-  router.patch('/:id', (req: AuthenticatedRequest, res, next) => {
+  router.patch('/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = PatchChatSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -113,24 +113,24 @@ export function createChatsRouter(): express.Router {
         });
       }
       const repo = new ChatsRepository(getAppDb());
-      const chat = repo.updateChat(req.user!.id, req.params.id, parsed.data);
+      const chat = await repo.updateChat(req.user!.id, req.params.id, parsed.data);
       res.json({ chat });
     } catch (err) {
       next(err);
     }
   });
 
-  router.delete('/:id', (req: AuthenticatedRequest, res, next) => {
+  router.delete('/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const repo = new ChatsRepository(getAppDb());
-      repo.deleteChat(req.user!.id, req.params.id);
+      await repo.deleteChat(req.user!.id, req.params.id);
       res.status(204).end();
     } catch (err) {
       next(err);
     }
   });
 
-  router.put('/:id/active-connection', (req: AuthenticatedRequest, res, next) => {
+  router.put('/:id/active-connection', async (req: AuthenticatedRequest, res, next) => {
     try {
       const parsed = SwitchSourceSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -141,7 +141,7 @@ export function createChatsRouter(): express.Router {
         });
       }
       const repo = new ChatsRepository(getAppDb());
-      const out = repo.switchActiveSource(req.user!.id, req.params.id, {
+      const out = await repo.switchActiveSource(req.user!.id, req.params.id, {
         connectionId: parsed.data.connection_id,
         datasetId: parsed.data.dataset_id,
       });

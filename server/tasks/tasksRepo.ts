@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { AppError } from '../core/errors.ts';
+import type { AppDb } from '../db/database.ts';
 
 export type TaskStatus =
   | 'queued'
@@ -68,13 +68,13 @@ export const TERMINAL_STATUSES = new Set<TaskStatus>([
 ]);
 
 export class TasksRepository {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDb) {
     this.db = db;
   }
 
-  createTask(params: {
+  async createTask(params: {
     ownerId: string;
     chatId?: string | null;
     type: string;
@@ -82,15 +82,15 @@ export class TasksRepository {
     idempotencyKey?: string | null;
     summary?: string;
     correlationId: string;
-  }): { task: TaskRow; created: boolean } {
+  }): Promise<{ task: TaskRow; created: boolean }> {
     if (params.idempotencyKey) {
-      const existing = this.db
-        .prepare(
-          `SELECT * FROM tasks
-           WHERE owner_id = ? AND idempotency_key = ?
-           ORDER BY created_at DESC LIMIT 1`
-        )
-        .get(params.ownerId, params.idempotencyKey) as TaskRow | undefined;
+      const existing = await this.db.get<TaskRow>(
+        `SELECT * FROM tasks
+         WHERE owner_id = ? AND idempotency_key = ?
+         ORDER BY created_at DESC LIMIT 1`,
+        params.ownerId,
+        params.idempotencyKey
+      );
       if (existing) {
         return { task: existing, created: false };
       }
@@ -101,52 +101,47 @@ export class TasksRepository {
     const queue = params.queue ?? 'sql';
     const summary = params.summary ?? 'Queued task';
 
-    this.db.exec('BEGIN;');
-    try {
-      this.db
-        .prepare(
-          `INSERT INTO tasks
-           (id, owner_id, chat_id, type, status, queue, idempotency_key, progress_pct, summary, correlation_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'queued', ?, ?, 0, ?, ?, ?, ?)`
-        )
-        .run(
-          id,
-          params.ownerId,
-          params.chatId ?? null,
-          params.type,
-          queue,
-          params.idempotencyKey ?? null,
-          summary,
-          params.correlationId,
-          now,
-          now
-        );
+    await this.db.transaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO tasks
+         (id, owner_id, chat_id, type, status, queue, idempotency_key, progress_pct, summary, correlation_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'queued', ?, ?, 0, ?, ?, ?, ?)`,
+        id,
+        params.ownerId,
+        params.chatId ?? null,
+        params.type,
+        queue,
+        params.idempotencyKey ?? null,
+        summary,
+        params.correlationId,
+        now,
+        now
+      );
 
-      this.db
-        .prepare(
-          `INSERT INTO task_events (id, task_id, from_status, to_status, detail_json, created_at)
-           VALUES (?, ?, NULL, 'queued', ?, ?)`
-        )
-        .run(crypto.randomUUID(), id, JSON.stringify({ summary }), now);
+      await tx.run(
+        `INSERT INTO task_events (id, task_id, from_status, to_status, detail_json, created_at)
+         VALUES (?, ?, NULL, 'queued', ?, ?)`,
+        crypto.randomUUID(),
+        id,
+        JSON.stringify({ summary }),
+        now
+      );
+    });
 
-      this.db.exec('COMMIT;');
-    } catch (err) {
-      this.db.exec('ROLLBACK;');
-      throw err;
-    }
-
-    return { task: this.findById(id)!, created: true };
+    return { task: (await this.findById(id))!, created: true };
   }
 
-  findById(id: string): TaskRow | null {
-    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+  async findById(id: string): Promise<TaskRow | null> {
+    const row = await this.db.get<TaskRow>('SELECT * FROM tasks WHERE id = ?', id);
     return row ?? null;
   }
 
-  findByIdForOwner(id: string, ownerId: string): TaskRow {
-    const row = this.db
-      .prepare('SELECT * FROM tasks WHERE id = ? AND owner_id = ?')
-      .get(id, ownerId) as TaskRow | undefined;
+  async findByIdForOwner(id: string, ownerId: string): Promise<TaskRow> {
+    const row = await this.db.get<TaskRow>(
+      'SELECT * FROM tasks WHERE id = ? AND owner_id = ?',
+      id,
+      ownerId
+    );
     if (!row) {
       throw new AppError({
         code: 'resource.not_found',
@@ -157,10 +152,10 @@ export class TasksRepository {
     return row;
   }
 
-  listByOwner(
+  async listByOwner(
     ownerId: string,
     opts?: { status?: string; type?: string; chatId?: string; limit?: number; offset?: number }
-  ): { items: TaskRow[]; total: number } {
+  ): Promise<{ items: TaskRow[]; total: number }> {
     const conditions = ['owner_id = ?'];
     const values: Array<string | number> = [ownerId];
 
@@ -178,49 +173,57 @@ export class TasksRepository {
     }
 
     const where = conditions.join(' AND ');
-    const totalRow = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM tasks WHERE ${where}`)
-      .get(...values) as { cnt: number };
+    const totalRow = await this.db.get<{ cnt: number | string }>(
+      `SELECT COUNT(*) AS cnt FROM tasks WHERE ${where}`,
+      ...values
+    );
 
     const limit = Math.min(100, Math.max(1, opts?.limit ?? 50));
     const offset = Math.max(0, opts?.offset ?? 0);
 
-    const items = this.db
-      .prepare(`SELECT * FROM tasks WHERE ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
-      .all(...values, limit, offset) as unknown as TaskRow[];
+    const items = await this.db.all<TaskRow>(
+      `SELECT * FROM tasks WHERE ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+      ...values,
+      limit,
+      offset
+    );
 
-    return { items, total: totalRow.cnt };
+    return { items, total: Number(totalRow?.cnt ?? 0) };
   }
 
-  listEvents(taskId: string): TaskEventRow[] {
-    return this.db
-      .prepare('SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
-      .all(taskId) as unknown as TaskEventRow[];
+  async listEvents(taskId: string): Promise<TaskEventRow[]> {
+    const tieBreaker = this.db.driver === 'sqlite' ? 'rowid' : 'id';
+    return this.db.all<TaskEventRow>(
+      `SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC, ${tieBreaker} ASC`,
+      taskId
+    );
   }
 
-  countActiveByOwner(ownerId: string): number {
-    const row = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE owner_id = ? AND status IN ('queued', 'running')")
-      .get(ownerId) as { cnt: number };
-    return row.cnt;
+  async countActiveByOwner(ownerId: string): Promise<number> {
+    const row = await this.db.get<{ cnt: number | string }>(
+      "SELECT COUNT(*) AS cnt FROM tasks WHERE owner_id = ? AND status IN ('queued', 'running')",
+      ownerId
+    );
+    return Number(row?.cnt ?? 0);
   }
 
-  countTotalActive(): number {
-    const row = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status IN ('queued', 'running')")
-      .get() as { cnt: number };
-    return row.cnt;
+  async countTotalActive(): Promise<number> {
+    const row = await this.db.get<{ cnt: number | string }>(
+      "SELECT COUNT(*) AS cnt FROM tasks WHERE status IN ('queued', 'running')"
+    );
+    return Number(row?.cnt ?? 0);
   }
 
-  isCancellationRequested(taskId: string): boolean {
-    const row = this.db
-      .prepare('SELECT status, cancel_requested_at FROM tasks WHERE id = ?')
-      .get(taskId) as { status: TaskStatus; cancel_requested_at: string | null } | undefined;
+  async isCancellationRequested(taskId: string): Promise<boolean> {
+    const row = await this.db.get<{ status: TaskStatus; cancel_requested_at: string | null }>(
+      'SELECT status, cancel_requested_at FROM tasks WHERE id = ?',
+      taskId
+    );
     if (!row) return true;
     return row.status === 'cancelled' || row.cancel_requested_at !== null;
   }
 
-  transitionStatus(
+  async transitionStatus(
     taskId: string,
     toStatus: TaskStatus,
     opts?: {
@@ -230,8 +233,8 @@ export class TasksRepository {
       errorMessage?: string | null;
       detail?: Record<string, unknown>;
     }
-  ): { task: TaskRow; event: TaskEventRow } {
-    const current = this.findById(taskId);
+  ): Promise<{ task: TaskRow; event: TaskEventRow }> {
+    const current = await this.findById(taskId);
     if (!current) {
       throw new AppError({
         code: 'resource.not_found',
@@ -266,48 +269,43 @@ export class TasksRepository {
       ...(errorCode ? { error_code: errorCode } : {}),
     });
 
-    this.db.exec('BEGIN;');
-    try {
-      this.db
-        .prepare(
-          `UPDATE tasks
-           SET status = ?, progress_pct = ?, summary = ?, started_at = ?, finished_at = ?,
-               error_code = ?, error_message = ?, updated_at = ?
-           WHERE id = ?`
-        )
-        .run(
-          toStatus,
-          progressPct,
-          summary,
-          startedAt,
-          finishedAt,
-          errorCode,
-          errorMessage,
-          now,
-          taskId
-        );
+    await this.db.transaction(async (tx) => {
+      await tx.run(
+        `UPDATE tasks
+         SET status = ?, progress_pct = ?, summary = ?, started_at = ?, finished_at = ?,
+             error_code = ?, error_message = ?, updated_at = ?
+         WHERE id = ?`,
+        toStatus,
+        progressPct,
+        summary,
+        startedAt,
+        finishedAt,
+        errorCode,
+        errorMessage,
+        now,
+        taskId
+      );
 
-      this.db
-        .prepare(
-          `INSERT INTO task_events (id, task_id, from_status, to_status, detail_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        )
-        .run(eventId, taskId, current.status, toStatus, detailJson, now);
-
-      this.db.exec('COMMIT;');
-    } catch (err) {
-      this.db.exec('ROLLBACK;');
-      throw err;
-    }
+      await tx.run(
+        `INSERT INTO task_events (id, task_id, from_status, to_status, detail_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        eventId,
+        taskId,
+        current.status,
+        toStatus,
+        detailJson,
+        now
+      );
+    });
 
     return {
-      task: this.findById(taskId)!,
-      event: this.db.prepare('SELECT * FROM task_events WHERE id = ?').get(eventId) as unknown as TaskEventRow,
+      task: (await this.findById(taskId))!,
+      event: (await this.db.get<TaskEventRow>('SELECT * FROM task_events WHERE id = ?', eventId))!,
     };
   }
 
-  requestCancellation(taskId: string, ownerId: string): { task: TaskRow; event?: TaskEventRow } {
-    const current = this.findByIdForOwner(taskId, ownerId);
+  async requestCancellation(taskId: string, ownerId: string): Promise<{ task: TaskRow; event?: TaskEventRow }> {
+    const current = await this.findByIdForOwner(taskId, ownerId);
 
     if (current.status === 'cancelled') {
       return { task: current };
@@ -321,11 +319,13 @@ export class TasksRepository {
     }
 
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE tasks SET cancel_requested_at = ?, updated_at = ? WHERE id = ?')
-      .run(now, now, taskId);
+    await this.db.run(
+      'UPDATE tasks SET cancel_requested_at = ?, updated_at = ? WHERE id = ?',
+      now,
+      now,
+      taskId
+    );
 
-    // If not actively running right now, transition straight to cancelled
     if (
       current.status === 'queued' ||
       current.status === 'awaiting_clarification' ||
@@ -338,40 +338,36 @@ export class TasksRepository {
     }
 
     const eventId = crypto.randomUUID();
-    this.db
-      .prepare(
-        `INSERT INTO task_events (id, task_id, from_status, to_status, detail_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        eventId,
-        taskId,
-        current.status,
-        current.status,
-        JSON.stringify({ summary: 'Cancellation requested by user', cancel_requested_at: now }),
-        now
-      );
+    await this.db.run(
+      `INSERT INTO task_events (id, task_id, from_status, to_status, detail_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      eventId,
+      taskId,
+      current.status,
+      current.status,
+      JSON.stringify({ summary: 'Cancellation requested by user', cancel_requested_at: now }),
+      now
+    );
 
     return {
-      task: this.findById(taskId)!,
-      event: this.db.prepare('SELECT * FROM task_events WHERE id = ?').get(eventId) as unknown as TaskEventRow,
+      task: (await this.findById(taskId))!,
+      event: (await this.db.get<TaskEventRow>('SELECT * FROM task_events WHERE id = ?', eventId))!,
     };
   }
 
-  sweepStuckTasks(maxAgeMs = 15 * 60 * 1000): number {
+  async sweepStuckTasks(maxAgeMs = 15 * 60 * 1000): Promise<number> {
     const cutoff = new Date(Date.now() - maxAgeMs).toISOString();
-    const stale = this.db
-      .prepare(
-        `SELECT id FROM tasks
-         WHERE status IN ('queued', 'running', 'awaiting_clarification', 'awaiting_confirmation')
-           AND updated_at < ?`
-      )
-      .all(cutoff) as Array<{ id: string }>;
+    const stale = await this.db.all<{ id: string }>(
+      `SELECT id FROM tasks
+       WHERE status IN ('queued', 'running', 'awaiting_clarification', 'awaiting_confirmation')
+         AND updated_at < ?`,
+      cutoff
+    );
 
     let swept = 0;
     for (const row of stale) {
       try {
-        this.transitionStatus(row.id, 'expired', {
+        await this.transitionStatus(row.id, 'expired', {
           errorCode: 'db.timeout',
           errorMessage: 'Task expired after exceeding maximum runtime window.',
           summary: 'Expired due to inactivity or worker timeout.',

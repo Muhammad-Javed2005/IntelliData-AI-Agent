@@ -30,7 +30,7 @@ export function createTasksRouter(): express.Router {
   const router = express.Router();
   router.use(requireAuth, requireVerified);
 
-  router.get('/', (req: AuthenticatedRequest, res, next) => {
+  router.get('/', async (req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
       const service = new TasksService(db);
@@ -40,7 +40,7 @@ export function createTasksRouter(): express.Router {
       const limit = req.query.limit ? Number(req.query.limit) : 50;
       const offset = req.query.offset ? Number(req.query.offset) : 0;
 
-      const result = service.listTasks(req.user!.id, { status, type, chatId, limit, offset });
+      const result = await service.listTasks(req.user!.id, { status, type, chatId, limit, offset });
       res.json({
         items: result.items.map(serializeTask),
         total: result.total,
@@ -50,11 +50,11 @@ export function createTasksRouter(): express.Router {
     }
   });
 
-  router.get('/:id', (req: AuthenticatedRequest, res, next) => {
+  router.get('/:id', async (req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
       const service = new TasksService(db);
-      const details = service.getTaskDetails(req.params.id, req.user!.id);
+      const details = await service.getTaskDetails(req.params.id, req.user!.id);
 
       const serializedProposal = details.proposal
         ? {
@@ -82,9 +82,9 @@ export function createTasksRouter(): express.Router {
             format: details.artifact.format,
             columns: JSON.parse(String(details.artifact.columns_json || '[]')),
             preview_rows: JSON.parse(String(details.artifact.preview_rows_json || '[]')),
-            size_bytes: details.artifact.size_bytes,
-            row_count: details.artifact.row_count,
-            duration_ms: details.artifact.duration_ms,
+            size_bytes: Number(details.artifact.size_bytes),
+            row_count: Number(details.artifact.row_count),
+            duration_ms: Number(details.artifact.duration_ms),
             expires_at: details.artifact.expires_at,
             created_at: details.artifact.created_at,
           }
@@ -119,22 +119,22 @@ export function createTasksRouter(): express.Router {
     }
   });
 
-  router.post('/:id/cancel', (req: AuthenticatedRequest, res, next) => {
+  router.post('/:id/cancel', async (req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
       const service = new TasksService(db);
-      const task = service.cancelTask(req.params.id, req.user!.id);
+      const task = await service.cancelTask(req.params.id, req.user!.id);
       res.json({ task: serializeTask(task) });
     } catch (err) {
       next(err);
     }
   });
 
-  router.get('/:id/events', (req: AuthenticatedRequest, res, next) => {
+  router.get('/:id/events', async (req: AuthenticatedRequest, res, next) => {
     try {
       const db = getAppDb();
       const settingsRepo = new PlatformSettingsRepository(db);
-      if (!settingsRepo.get<boolean>('sse_enabled', true)) {
+      if (!(await settingsRepo.get<boolean>('sse_enabled', true))) {
         throw new AppError({
           code: 'queue.unavailable',
           message: 'SSE event streaming is currently disabled; please use polling.',
@@ -144,7 +144,7 @@ export function createTasksRouter(): express.Router {
       }
 
       const service = new TasksService(db);
-      const details = service.getTaskDetails(req.params.id, req.user!.id);
+      const details = await service.getTaskDetails(req.params.id, req.user!.id);
 
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache, no-transform');

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { AuditRepository } from '../audit/auditRepo.ts';
+import type { AppDb } from '../db/database.ts';
 
 export const AI_PROCESSING_SCOPE = 'ai_data_processing';
 export const CURRENT_POLICY_VERSION = '2026-01';
@@ -16,69 +16,75 @@ export interface ConsentRow {
 }
 
 export class ConsentsRepository {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
   private readonly auditRepo: AuditRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDb) {
     this.db = db;
     this.auditRepo = new AuditRepository(db);
   }
 
-  getActiveConsent(userId: string, scope = AI_PROCESSING_SCOPE): ConsentRow | null {
-    const row = this.db
-      .prepare(
-        `SELECT * FROM consents
-         WHERE user_id = ? AND scope = ? AND withdrawn_at IS NULL
-         ORDER BY granted_at DESC LIMIT 1`
-      )
-      .get(userId, scope) as ConsentRow | undefined;
+  async getActiveConsent(userId: string, scope = AI_PROCESSING_SCOPE): Promise<ConsentRow | null> {
+    const row = await this.db.get<ConsentRow>(
+      `SELECT * FROM consents
+       WHERE user_id = ? AND scope = ? AND withdrawn_at IS NULL
+       ORDER BY granted_at DESC LIMIT 1`,
+      userId,
+      scope
+    );
     return row ?? null;
   }
 
-  listByUser(userId: string): ConsentRow[] {
-    return this.db
-      .prepare('SELECT * FROM consents WHERE user_id = ? ORDER BY granted_at DESC')
-      .all(userId) as unknown as ConsentRow[];
+  async listByUser(userId: string): Promise<ConsentRow[]> {
+    return this.db.all<ConsentRow>(
+      'SELECT * FROM consents WHERE user_id = ? ORDER BY granted_at DESC',
+      userId
+    );
   }
 
-  grantConsent(params: {
+  async grantConsent(params: {
     userId: string;
     scope?: string;
     policyVersion?: string;
     providerScope?: string;
     correlationId?: string;
-  }): ConsentRow {
+  }): Promise<ConsentRow> {
     const scope = params.scope ?? AI_PROCESSING_SCOPE;
     const policyVersion = params.policyVersion ?? CURRENT_POLICY_VERSION;
     const providerScope = params.providerScope ?? 'external_llm_providers';
     const now = new Date().toISOString();
 
-    const existing = this.getActiveConsent(params.userId, scope);
-    if (existing && existing.policy_version === policyVersion && existing.provider_scope === providerScope) {
+    const existing = await this.getActiveConsent(params.userId, scope);
+    if (
+      existing &&
+      existing.policy_version === policyVersion &&
+      existing.provider_scope === providerScope
+    ) {
       return existing;
     }
 
     const id = crypto.randomUUID();
-    this.db.exec('BEGIN;');
-    try {
-      this.db
-        .prepare('UPDATE consents SET withdrawn_at = ? WHERE user_id = ? AND scope = ? AND withdrawn_at IS NULL')
-        .run(now, params.userId, scope);
+    await this.db.transaction(async (tx) => {
+      await tx.run(
+        'UPDATE consents SET withdrawn_at = ? WHERE user_id = ? AND scope = ? AND withdrawn_at IS NULL',
+        now,
+        params.userId,
+        scope
+      );
 
-      this.db
-        .prepare(
-          `INSERT INTO consents (id, user_id, scope, policy_version, provider_scope, granted_at, withdrawn_at)
-           VALUES (?, ?, ?, ?, ?, ?, NULL)`
-        )
-        .run(id, params.userId, scope, policyVersion, providerScope, now);
+      await tx.run(
+        `INSERT INTO consents (id, user_id, scope, policy_version, provider_scope, granted_at, withdrawn_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+        id,
+        params.userId,
+        scope,
+        policyVersion,
+        providerScope,
+        now
+      );
+    });
 
-      this.db.exec('COMMIT;');
-    } catch (err) {
-      this.db.exec('ROLLBACK;');
-      throw err;
-    }
-
-    this.auditRepo.record({
+    await this.auditRepo.record({
       actorId: params.userId,
       action: 'consent.granted',
       resourceType: 'consent',
@@ -87,17 +93,20 @@ export class ConsentsRepository {
       metadata: { scope, policy_version: policyVersion, provider_scope: providerScope },
     });
 
-    return this.db.prepare('SELECT * FROM consents WHERE id = ?').get(id) as unknown as ConsentRow;
+    return (await this.db.get<ConsentRow>('SELECT * FROM consents WHERE id = ?', id))!;
   }
 
-  withdrawConsent(userId: string, scope = AI_PROCESSING_SCOPE): number {
+  async withdrawConsent(userId: string, scope = AI_PROCESSING_SCOPE): Promise<number> {
     const now = new Date().toISOString();
-    const res = this.db
-      .prepare('UPDATE consents SET withdrawn_at = ? WHERE user_id = ? AND scope = ? AND withdrawn_at IS NULL')
-      .run(now, userId, scope);
+    const res = await this.db.run(
+      'UPDATE consents SET withdrawn_at = ? WHERE user_id = ? AND scope = ? AND withdrawn_at IS NULL',
+      now,
+      userId,
+      scope
+    );
 
     if (res.changes > 0) {
-      this.auditRepo.record({
+      await this.auditRepo.record({
         actorId: userId,
         action: 'consent.withdrawn',
         resourceType: 'consent',

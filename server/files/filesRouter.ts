@@ -14,7 +14,7 @@ export function createUploadsRouter(): express.Router {
   router.use(requireAuth, requireVerified);
   const uploadLimiter = rateLimitMiddleware('uploads', 60, 60_000);
 
-  router.post('/', uploadLimiter, (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.post('/', uploadLimiter, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const parsed = z
         .object({
@@ -31,16 +31,16 @@ export function createUploadsRouter(): express.Router {
         });
       }
       const svc = new FilesService(getAppDb());
-      res.status(201).json(svc.createUploadSession(req.user!.id, parsed.data));
+      res.status(201).json(await svc.createUploadSession(req.user!.id, parsed.data));
     } catch (err) {
       next(err);
     }
   });
 
-  router.get('/:id', (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.get('/:id', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const svc = new FilesService(getAppDb());
-      res.json(svc.getUploadSessionStatus(req.user!.id, String(req.params.id)));
+      res.json(await svc.getUploadSessionStatus(req.user!.id, String(req.params.id)));
     } catch (err) {
       next(err);
     }
@@ -49,12 +49,12 @@ export function createUploadsRouter(): express.Router {
   router.put(
     '/:id/parts/:partNumber',
     express.raw({ type: () => true, limit: '10mb' }),
-    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const partNumber = Number(req.params.partNumber);
         const body = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
         const svc = new FilesService(getAppDb());
-        res.json(svc.uploadPart(req.user!.id, String(req.params.id), partNumber, body));
+        res.json(await svc.uploadPart(req.user!.id, String(req.params.id), partNumber, body));
       } catch (err) {
         next(err);
       }
@@ -77,17 +77,25 @@ export function createFilesRouter(): express.Router {
   const router = express.Router();
 
   // Expiring HMAC-signed download route (FR-092)
-  router.get('/download/:token', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/download/:token', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const decoded = verifyExpiringDownloadToken(String(req.params.token));
       if (decoded.resourceType !== 'file') {
-        throw new AppError({ code: 'auth.token_invalid', message: 'Invalid file token.', statusCode: 403 });
+        throw new AppError({
+          code: 'auth.token_invalid',
+          message: 'Invalid file token.',
+          statusCode: 403,
+        });
       }
       const repo = new FilesRepository(getAppDb());
-      const file = repo.getFileForOwner(decoded.ownerId, decoded.resourceId);
+      const file = await repo.getFileForOwner(decoded.ownerId, decoded.resourceId);
       const fullPath = resolveSafeStoragePath(file.storage_key);
       if (!fs.existsSync(fullPath)) {
-        throw new AppError({ code: 'resource.not_found', message: 'File missing.', statusCode: 404 });
+        throw new AppError({
+          code: 'resource.not_found',
+          message: 'File missing.',
+          statusCode: 404,
+        });
       }
       res.setHeader('Content-Disposition', `attachment; filename="${file.original_name}"`);
       res.sendFile(fullPath);
@@ -98,24 +106,28 @@ export function createFilesRouter(): express.Router {
 
   router.use(requireAuth, requireVerified);
 
-  router.get('/', (req: AuthenticatedRequest, res: Response) => {
-    const svc = new FilesService(getAppDb());
-    res.json({ files: svc.listFiles(req.user!.id) });
-  });
-
-  router.post('/:id/download-link', (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.get('/', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const svc = new FilesService(getAppDb());
-      res.json(svc.createFileDownloadLink(req.user!.id, String(req.params.id)));
+      res.json({ files: await svc.listFiles(req.user!.id) });
     } catch (err) {
       next(err);
     }
   });
 
-  router.delete('/:id', (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.post('/:id/download-link', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const svc = new FilesService(getAppDb());
-      svc.deleteFile(req.user!.id, String(req.params.id));
+      res.json(await svc.createFileDownloadLink(req.user!.id, String(req.params.id)));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/:id', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const svc = new FilesService(getAppDb());
+      await svc.deleteFile(req.user!.id, String(req.params.id));
       res.status(204).send();
     } catch (err) {
       next(err);
@@ -129,15 +141,19 @@ export function createDatasetsRouter(): express.Router {
   const router = express.Router();
   router.use(requireAuth, requireVerified);
 
-  router.get('/', (req: AuthenticatedRequest, res: Response) => {
-    const svc = new FilesService(getAppDb());
-    res.json({ datasets: svc.listDatasets(req.user!.id) });
-  });
-
-  router.get('/:id', (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.get('/', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const svc = new FilesService(getAppDb());
-      res.json({ dataset: svc.getDataset(req.user!.id, String(req.params.id)) });
+      res.json({ datasets: await svc.listDatasets(req.user!.id) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/:id', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const svc = new FilesService(getAppDb());
+      res.json({ dataset: await svc.getDataset(req.user!.id, String(req.params.id)) });
     } catch (err) {
       next(err);
     }
@@ -155,7 +171,9 @@ export function createDatasetsRouter(): express.Router {
         });
       }
       const svc = new FilesService(getAppDb());
-      res.json({ dataset: await svc.selectWorksheet(req.user!.id, String(req.params.id), parsed.data.worksheet) });
+      res.json({
+        dataset: await svc.selectWorksheet(req.user!.id, String(req.params.id), parsed.data.worksheet),
+      });
     } catch (err) {
       next(err);
     }

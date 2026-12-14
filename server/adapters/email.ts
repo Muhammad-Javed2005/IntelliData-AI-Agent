@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import nodemailer from 'nodemailer';
 import { getSettings } from '../core/config.ts';
 import { logger } from '../core/logger.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 
 export interface OutboxEmail {
   id: string;
@@ -58,8 +59,15 @@ function resolveResendFromAddress(raw?: string): string {
   return trimmed;
 }
 
+function resolveSmtpFromAddress(rawFrom: string | undefined, smtpUser: string): string {
+  const trimmed = rawFrom?.trim().replace(/^["']|["']$/g, '').trim();
+  if (!trimmed || trimmed.toLowerCase().includes('onboarding@resend.dev')) {
+    return `IntelliData-AI <${smtpUser}>`;
+  }
+  return trimmed;
+}
+
 function buildHtmlEmail(params: {
-  subject: string;
   actionUrl: string;
   purpose: 'verify_email' | 'reset_password';
 }): string {
@@ -90,13 +98,37 @@ function buildHtmlEmail(params: {
 
 export type EmailFetchFn = typeof fetch;
 
-export class EmailAdapter {
-  private readonly db: DatabaseSync;
-  private readonly fetchFn?: EmailFetchFn;
+export interface SmtpSenderTransport {
+  sendMail(mail: {
+    from: string;
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+  }): Promise<{ messageId?: string }>;
+}
 
-  constructor(db: DatabaseSync, fetchFn?: EmailFetchFn) {
+export type EmailDeliveryStatus = 'smtp' | 'resend' | 'dev_outbox' | 'unconfigured' | 'failed';
+
+export interface EmailDeliveryResult {
+  delivered: boolean;
+  mode: EmailDeliveryStatus;
+  detail?: string;
+}
+
+export class EmailAdapter {
+  private readonly db: AppDbExecutor;
+  private readonly fetchFn?: EmailFetchFn;
+  private readonly smtpTransport?: SmtpSenderTransport;
+
+  constructor(
+    db: AppDbExecutor,
+    fetchFn?: EmailFetchFn,
+    smtpTransport?: SmtpSenderTransport
+  ) {
     this.db = db;
     this.fetchFn = fetchFn;
+    this.smtpTransport = smtpTransport;
   }
 
   private async postResendEmail(params: {
@@ -142,40 +174,130 @@ export class EmailAdapter {
     return { ok: true, status: response.status, id: parsed.id };
   }
 
+  private async sendViaSmtp(params: {
+    host: string;
+    port: number;
+    user: string;
+    pass: string;
+    from: string;
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+    purpose: 'verify_email' | 'reset_password';
+  }): Promise<EmailDeliveryResult> {
+    try {
+      const transporter: SmtpSenderTransport =
+        this.smtpTransport ??
+        nodemailer.createTransport({
+          host: params.host,
+          port: params.port,
+          secure: params.port === 465,
+          auth: {
+            user: params.user,
+            pass: params.pass,
+          },
+          connectionTimeout: 10_000,
+          greetingTimeout: 10_000,
+          socketTimeout: 15_000,
+        });
+
+      const info = await transporter.sendMail({
+        from: params.from,
+        to: params.to,
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+      });
+
+      logger.info('smtp_email_delivered', {
+        purpose: params.purpose,
+        messageId: info.messageId ?? 'sent',
+      });
+      return { delivered: true, mode: 'smtp' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('smtp_email_delivery_failed', {
+        purpose: params.purpose,
+        error: msg,
+      });
+      return { delivered: false, mode: 'failed', detail: msg };
+    }
+  }
+
   async sendTransactionalEmail(params: {
     to: string;
     subject: string;
     bodyText: string;
     actionUrl: string;
     purpose: 'verify_email' | 'reset_password';
-  }): Promise<void> {
+  }): Promise<EmailDeliveryResult> {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const settings = getSettings();
 
     // Store in dev mail-catcher outbox when not in production (P2.2)
     if (settings.nodeEnv !== 'production') {
-      this.db
-        .prepare(
-          `INSERT INTO dev_mail_outbox (id, recipient_email, subject, body_text, action_url, purpose, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(id, params.to, params.subject, params.bodyText, params.actionUrl, params.purpose, now);
+      await this.db.run(
+        `INSERT INTO dev_mail_outbox (id, recipient_email, subject, body_text, action_url, purpose, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        params.to,
+        params.subject,
+        params.bodyText,
+        params.actionUrl,
+        params.purpose,
+        now
+      );
     }
 
-    // Send real email via Resend when configured (skip live network calls during Vitest unless fetchFn injected)
-    const shouldSendLive = Boolean(settings.resendApiKey) && (!process.env.VITEST || Boolean(this.fetchFn));
-    if (shouldSendLive && settings.resendApiKey) {
-      const resolvedFrom = resolveResendFromAddress(settings.emailFrom);
-      const html = buildHtmlEmail({
+    const html = buildHtmlEmail({
+      actionUrl: params.actionUrl,
+      purpose: params.purpose,
+    });
+
+    const isTestEnv = Boolean(process.env.VITEST);
+    const hasSmtp = Boolean(settings.smtpHost && settings.smtpUser && settings.smtpPass);
+    const hasResend = Boolean(settings.resendApiKey);
+
+    let deliveryResult: EmailDeliveryResult =
+      settings.nodeEnv !== 'production'
+        ? { delivered: true, mode: 'dev_outbox' }
+        : {
+            delivered: false,
+            mode: 'unconfigured',
+            detail:
+              'Email provider is not configured (set SMTP_USER & SMTP_PASS for Gmail SMTP, or RESEND_API_KEY with a verified domain).',
+          };
+
+    // 1. Prefer SMTP (e.g., Gmail App Password) when configured — delivers to ANY recipient inbox
+    if (hasSmtp && (!isTestEnv || Boolean(this.smtpTransport))) {
+      const smtpFrom = resolveSmtpFromAddress(settings.emailFrom, settings.smtpUser!);
+      deliveryResult = await this.sendViaSmtp({
+        host: settings.smtpHost!,
+        port: settings.smtpPort,
+        user: settings.smtpUser!,
+        pass: settings.smtpPass!,
+        from: smtpFrom,
+        to: params.to,
         subject: params.subject,
-        actionUrl: params.actionUrl,
+        text: params.bodyText,
+        html,
         purpose: params.purpose,
       });
+    }
+
+    // 2. Use Resend API if SMTP wasn't used (or failed and Resend is available)
+    if (
+      (!hasSmtp || !deliveryResult.delivered) &&
+      hasResend &&
+      (!isTestEnv || Boolean(this.fetchFn))
+    ) {
+      const resolvedFrom = resolveResendFromAddress(settings.emailFrom);
 
       try {
         let result = await this.postResendEmail({
-          apiKey: settings.resendApiKey,
+          apiKey: settings.resendApiKey!,
           from: resolvedFrom,
           to: params.to,
           subject: params.subject,
@@ -194,7 +316,7 @@ export class EmailAdapter {
             status: result.status,
           });
           result = await this.postResendEmail({
-            apiKey: settings.resendApiKey,
+            apiKey: settings.resendApiKey!,
             from: DEFAULT_RESEND_FROM,
             to: params.to,
             subject: params.subject,
@@ -209,37 +331,51 @@ export class EmailAdapter {
             status: result.status,
             error: result.errorMessage,
           });
+          deliveryResult = {
+            delivered: false,
+            mode: 'failed',
+            detail: result.errorMessage || `Resend returned HTTP ${result.status}`,
+          };
         } else {
           logger.info('resend_email_delivered', {
             purpose: params.purpose,
             providerId: result.id ?? id,
           });
+          deliveryResult = { delivered: true, mode: 'resend' };
         }
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         logger.error('resend_email_request_error', {
           purpose: params.purpose,
-          error: err instanceof Error ? err.message : String(err),
+          error: msg,
         });
+        deliveryResult = { delivered: false, mode: 'failed', detail: msg };
       }
+    } else if (!hasSmtp && !hasResend && settings.nodeEnv === 'production') {
+      logger.warn('email_provider_not_configured_in_production', {
+        purpose: params.purpose,
+      });
     }
 
     // Never log actionUrl containing single-use token
     logger.info('transactional_email_dispatched', {
       purpose: params.purpose,
       outboxId: id,
+      mode: deliveryResult.mode,
     });
+
+    return deliveryResult;
   }
 
-  listDevOutbox(recipientEmail?: string): OutboxEmail[] {
+  async listDevOutbox(recipientEmail?: string): Promise<OutboxEmail[]> {
     if (recipientEmail) {
-      return this.db
-        .prepare(
-          'SELECT * FROM dev_mail_outbox WHERE recipient_email = ? ORDER BY created_at DESC LIMIT 20'
-        )
-        .all(recipientEmail.trim().toLowerCase()) as unknown as OutboxEmail[];
+      return this.db.all<OutboxEmail>(
+        'SELECT * FROM dev_mail_outbox WHERE recipient_email = ? ORDER BY created_at DESC LIMIT 20',
+        recipientEmail.trim().toLowerCase()
+      );
     }
-    return this.db
-      .prepare('SELECT * FROM dev_mail_outbox ORDER BY created_at DESC LIMIT 20')
-      .all() as unknown as OutboxEmail[];
+    return this.db.all<OutboxEmail>(
+      'SELECT * FROM dev_mail_outbox ORDER BY created_at DESC LIMIT 20'
+    );
   }
 }

@@ -136,7 +136,7 @@ describe('Phase 6 · LangGraph-Style Agent Orchestration', () => {
     const tasksService = new TasksService(db);
     const runsRepo = new AgentRunsRepository(db);
 
-    const { task } = tasksService.enqueueTask({
+    const { task } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'chat_turn',
       correlationId: 'corr-agent-1',
@@ -212,13 +212,13 @@ describe('Phase 6 · LangGraph-Style Agent Orchestration', () => {
     });
     expect(first?.status).toBe('awaiting_clarification');
 
-    const cp1 = runsRepo.getByTaskId(task.id);
+    const cp1 = await runsRepo.getByTaskId(task.id);
     expect(cp1?.row.last_node).toBe('clarify');
     expect(cp1?.row.checkpoint_json).not.toContain('ciphertext');
     expect(cp1?.row.checkpoint_json).not.toContain('wrapped_dek');
 
     // Resume on same task after clarification answer
-    tasksService.transition(task.id, 'queued', { summary: 'Clarification received' });
+    await tasksService.transition(task.id, 'queued', { summary: 'Clarification received' });
     const resumed = await tasksService.runBackground(task.id, async (ctx) => {
       const outcome = await orchestrator.run({
         ctx,
@@ -233,7 +233,7 @@ describe('Phase 6 · LangGraph-Style Agent Orchestration', () => {
       };
     });
     expect(resumed?.status).toBe('succeeded');
-    const cp2 = runsRepo.getByTaskId(task.id);
+    const cp2 = await runsRepo.getByTaskId(task.id);
     expect(cp2?.state.clarifications).toEqual(['2026']);
     expect(cp2?.state.reviewNotes).toBe('Looks good');
   });
@@ -241,7 +241,7 @@ describe('Phase 6 · LangGraph-Style Agent Orchestration', () => {
   it('rejects malformed or injected model outputs cleanly (fails closed)', async () => {
     const db = getAppDb();
     const tasksService = new TasksService(db);
-    const { task } = tasksService.enqueueTask({
+    const { task } = await tasksService.enqueueTask({
       ownerId: userId,
       type: 'chat_turn',
       correlationId: 'corr-agent-bad',

@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import ExcelJS from 'exceljs';
-import type { DatabaseSync } from 'node:sqlite';
 import { buildOwnerFileKey, resolveSafeStoragePath } from '../adapters/storage.ts';
 import { AuditRepository } from '../audit/auditRepo.ts';
 import { AppError } from '../core/errors.ts';
 import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 import { FilesRepository } from '../files/filesRepo.ts';
 import { coerceCsvValue, parseCsvLine, sniffCsvDelimiter } from '../files/profiler.ts';
 import type { DatasetProfile } from '../../src/types/api.ts';
@@ -75,7 +75,6 @@ async function loadDatasetRows(
     return { headers: Array.from(headerSet), rows };
   }
 
-  // .xlsx
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(filePath);
   const sheet = wb.getWorksheet(worksheet) ?? wb.worksheets[0];
@@ -134,12 +133,12 @@ function castValue(val: unknown, targetType: 'string' | 'number' | 'integer' | '
 }
 
 export class EtlExecutor {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDbExecutor;
   private readonly filesRepo: FilesRepository;
   private readonly settingsRepo: PlatformSettingsRepository;
   private readonly auditRepo: AuditRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     this.db = db;
     this.filesRepo = new FilesRepository(db);
     this.settingsRepo = new PlatformSettingsRepository(db);
@@ -161,13 +160,13 @@ export class EtlExecutor {
     summary: string;
   }> {
     const startMs = Date.now();
-    const rowCap = this.settingsRepo.get<number>('etl_memory_row_cap', 250000);
-    const retentionDays = this.settingsRepo.get<number>('retention_days_artifacts', 14);
+    const rowCap = await this.settingsRepo.get<number>('etl_memory_row_cap', 250000);
+    const retentionDays = await this.settingsRepo.get<number>('retention_days_artifacts', 14);
 
-    const ds = this.filesRepo.getDatasetForOwner(params.ownerId, params.primaryDatasetId);
+    const ds = await this.filesRepo.getDatasetForOwner(params.ownerId, params.primaryDatasetId);
     const profile = JSON.parse(ds.profile_json) as DatasetProfile;
 
-    const validated = validateTransformPlan({
+    const validated = await validateTransformPlan({
       db: this.db,
       ownerId: params.ownerId,
       primaryDatasetId: ds.id,
@@ -180,22 +179,19 @@ export class EtlExecutor {
     const planHash = crypto.createHash('sha256').update(planJson).digest('hex');
     const now = new Date().toISOString();
 
-    this.db
-      .prepare(
-        `INSERT INTO etl_plans
-         (id, owner_id, task_id, input_dataset_ids_json, plan_json, plan_hash, validation_json, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'validated', ?)`
-      )
-      .run(
-        planId,
-        params.ownerId,
-        params.taskId,
-        JSON.stringify(validated.inputDatasetIds),
-        planJson,
-        planHash,
-        JSON.stringify({ output_columns: validated.outputColumns }),
-        now
-      );
+    await this.db.run(
+      `INSERT INTO etl_plans
+       (id, owner_id, task_id, input_dataset_ids_json, plan_json, plan_hash, validation_json, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'validated', ?)`,
+      planId,
+      params.ownerId,
+      params.taskId,
+      JSON.stringify(validated.inputDatasetIds),
+      planJson,
+      planHash,
+      JSON.stringify({ output_columns: validated.outputColumns }),
+      now
+    );
 
     const primaryPath = resolveSafeStoragePath(ds.storage_key);
     const loaded = await loadDatasetRows(primaryPath, ds.file_ext, ds.worksheet, rowCap);
@@ -211,7 +207,6 @@ export class EtlExecutor {
         currentCols = applied.columns;
       }
 
-      // Write to temp file first, verify, then promote atomically to result_artifacts (P8.4)
       const artifactId = crypto.randomUUID();
       const format = validated.plan.output_format;
       const storageKey = buildOwnerFileKey(params.ownerId, artifactId, `etl_output.${format}`);
@@ -261,48 +256,42 @@ export class EtlExecutor {
         const expiresAt = new Date(Date.now() + retentionDays * 86400 * 1000).toISOString();
         const columnsMeta = currentCols.map((name) => ({ name, type: 'text' }));
 
-        this.db
-          .prepare(
-            `INSERT INTO result_artifacts
-             (id, owner_id, task_id, storage_key, format, columns_json, preview_rows_json, size_bytes, row_count, duration_ms, expires_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            artifactId,
-            params.ownerId,
-            params.taskId,
-            storageKey,
-            format,
-            JSON.stringify(columnsMeta),
-            JSON.stringify(currentRows.slice(0, 100)),
-            stat.size,
-            currentRows.length,
-            durationMs,
-            expiresAt,
-            now
-          );
+        await this.db.run(
+          `INSERT INTO result_artifacts
+           (id, owner_id, task_id, storage_key, format, columns_json, preview_rows_json, size_bytes, row_count, duration_ms, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          artifactId,
+          params.ownerId,
+          params.taskId,
+          storageKey,
+          format,
+          JSON.stringify(columnsMeta),
+          JSON.stringify(currentRows.slice(0, 100)),
+          stat.size,
+          currentRows.length,
+          durationMs,
+          expiresAt,
+          now
+        );
 
         const runId = crypto.randomUUID();
-        this.db.prepare('UPDATE etl_plans SET status = ? WHERE id = ?').run('executed', planId);
-        this.db
-          .prepare(
-            `INSERT INTO etl_runs
-             (id, owner_id, plan_id, output_artifact_id, input_rows, output_rows, duration_ms, warnings_json, status, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'succeeded', ?)`
-          )
-          .run(
-            runId,
-            params.ownerId,
-            planId,
-            artifactId,
-            inputRows,
-            currentRows.length,
-            durationMs,
-            JSON.stringify(warnings),
-            now
-          );
+        await this.db.run('UPDATE etl_plans SET status = ? WHERE id = ?', 'executed', planId);
+        await this.db.run(
+          `INSERT INTO etl_runs
+           (id, owner_id, plan_id, output_artifact_id, input_rows, output_rows, duration_ms, warnings_json, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'succeeded', ?)`,
+          runId,
+          params.ownerId,
+          planId,
+          artifactId,
+          inputRows,
+          currentRows.length,
+          durationMs,
+          JSON.stringify(warnings),
+          now
+        );
 
-        this.auditRepo.record({
+        await this.auditRepo.record({
           actorId: params.ownerId,
           action: 'etl.executed',
           resourceType: 'etl_run',
@@ -331,22 +320,19 @@ export class EtlExecutor {
         throw err;
       }
     } catch (err) {
-      this.db.prepare('UPDATE etl_plans SET status = ? WHERE id = ?').run('failed', planId);
-      this.db
-        .prepare(
-          `INSERT INTO etl_runs
-           (id, owner_id, plan_id, output_artifact_id, input_rows, output_rows, duration_ms, warnings_json, status, created_at)
-           VALUES (?, ?, ?, NULL, ?, 0, ?, ?, 'failed', ?)`
-        )
-        .run(
-          crypto.randomUUID(),
-          params.ownerId,
-          planId,
-          inputRows,
-          Date.now() - startMs,
-          JSON.stringify([err instanceof Error ? err.message : 'ETL failed']),
-          now
-        );
+      await this.db.run('UPDATE etl_plans SET status = ? WHERE id = ?', 'failed', planId);
+      await this.db.run(
+        `INSERT INTO etl_runs
+         (id, owner_id, plan_id, output_artifact_id, input_rows, output_rows, duration_ms, warnings_json, status, created_at)
+         VALUES (?, ?, ?, NULL, ?, 0, ?, ?, 'failed', ?)`,
+        crypto.randomUUID(),
+        params.ownerId,
+        planId,
+        inputRows,
+        Date.now() - startMs,
+        JSON.stringify([err instanceof Error ? err.message : 'ETL failed']),
+        now
+      );
       throw err;
     }
   }
@@ -497,7 +483,7 @@ export class EtlExecutor {
         };
       }
       case 'join': {
-        const rightDs = this.filesRepo.getDatasetForOwner(ownerId, step.right_dataset_id);
+        const rightDs = await this.filesRepo.getDatasetForOwner(ownerId, step.right_dataset_id);
         const rightPath = resolveSafeStoragePath(rightDs.storage_key);
         const rightLoaded = await loadDatasetRows(rightPath, rightDs.file_ext, rightDs.worksheet, rowCap);
         const rightIndex = new Map<string, Record<string, unknown>[]>();

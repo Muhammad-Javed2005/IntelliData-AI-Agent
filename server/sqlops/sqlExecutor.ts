@@ -1,17 +1,17 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { AuditRepository } from '../audit/auditRepo.ts';
 import { getDbAdapter } from '../connections/adapters.ts';
 import { ConnectionsRepository } from '../connections/connectionsRepo.ts';
 import { ConnectionsService } from '../connections/connectionsService.ts';
 import { AppError } from '../core/errors.ts';
 import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import type { AppDb } from '../db/database.ts';
 import { TasksRepository } from '../tasks/tasksRepo.ts';
 import type { SchemaObject } from '../../src/types/api.ts';
 import { ProposalsRepository } from './proposalsRepo.ts';
 import { validateSqlAgainstSchema } from './sqlValidator.ts';
 
 export class SqlExecutor {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
   private readonly connectionsRepo: ConnectionsRepository;
   private readonly connectionsService: ConnectionsService;
   private readonly proposalsRepo: ProposalsRepository;
@@ -19,7 +19,7 @@ export class SqlExecutor {
   private readonly auditRepo: AuditRepository;
   private readonly tasksRepo: TasksRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDb) {
     this.db = db;
     this.connectionsRepo = new ConnectionsRepository(db);
     this.connectionsService = new ConnectionsService(db);
@@ -45,7 +45,7 @@ export class SqlExecutor {
     summary: string;
     answer: string;
   }> {
-    const conn = this.connectionsRepo.getForOwner(params.ownerId, params.connectionId);
+    const conn = await this.connectionsRepo.getForOwner(params.ownerId, params.connectionId);
     if (conn.status === 'disabled') {
       throw new AppError({
         code: 'auth.forbidden',
@@ -57,7 +57,7 @@ export class SqlExecutor {
     let schemaObjects = params.schemaObjects;
     let snapshotVersion = params.snapshotVersion;
     if (!schemaObjects || snapshotVersion === undefined) {
-      const snap = this.connectionsRepo.getLatestSchemaSnapshot(params.ownerId, conn.id);
+      const snap = await this.connectionsRepo.getLatestSchemaSnapshot(params.ownerId, conn.id);
       if (!snap) {
         throw new AppError({
           code: 'sql.validation_failed',
@@ -69,11 +69,11 @@ export class SqlExecutor {
       snapshotVersion = snap.version;
     }
 
-    const sqlWritesEnabled = this.settingsRepo.get<boolean>('sql_writes', false);
-    const defaultRowLimit = this.settingsRepo.get<number>('default_row_limit', 500);
-    const maxRowLimit = this.settingsRepo.get<number>('max_row_limit', 5000);
-    const proposalTtl = this.settingsRepo.get<number>('proposal_ttl_seconds', 600);
-    const retentionDays = this.settingsRepo.get<number>('retention_days_artifacts', 14);
+    const sqlWritesEnabled = await this.settingsRepo.get<boolean>('sql_writes', false);
+    const defaultRowLimit = await this.settingsRepo.get<number>('default_row_limit', 500);
+    const maxRowLimit = await this.settingsRepo.get<number>('max_row_limit', 5000);
+    const proposalTtl = await this.settingsRepo.get<number>('proposal_ttl_seconds', 600);
+    const retentionDays = await this.settingsRepo.get<number>('retention_days_artifacts', 14);
 
     const validated = validateSqlAgainstSchema({
       sql: params.sqlText,
@@ -84,11 +84,10 @@ export class SqlExecutor {
       maxRowLimit,
     });
 
-    const target = this.connectionsService.buildRuntimeTarget(params.ownerId, conn);
+    const target = await this.connectionsService.buildRuntimeTarget(params.ownerId, conn);
     const adapter = getDbAdapter(conn.db_type);
 
     if (validated.statementType !== 'select') {
-      // Write proposal requires explicit confirmation
       let estimatedRows: number | null = null;
       if (validated.estimatedCountSql) {
         estimatedRows = await adapter.estimateAffectedRows(
@@ -98,7 +97,7 @@ export class SqlExecutor {
         );
       }
 
-      const proposal = this.proposalsRepo.createProposal({
+      const proposal = await this.proposalsRepo.createProposal({
         ownerId: params.ownerId,
         taskId: params.taskId,
         connectionId: conn.id,
@@ -119,7 +118,7 @@ export class SqlExecutor {
         status: 'pending',
       });
 
-      this.auditRepo.record({
+      await this.auditRepo.record({
         actorId: params.ownerId,
         action: 'sql.proposal_created',
         resourceType: 'sql_proposal',
@@ -136,8 +135,7 @@ export class SqlExecutor {
       };
     }
 
-    // Read-only SELECT execution
-    const proposal = this.proposalsRepo.createProposal({
+    const proposal = await this.proposalsRepo.createProposal({
       ownerId: params.ownerId,
       taskId: params.taskId,
       connectionId: conn.id,
@@ -157,7 +155,7 @@ export class SqlExecutor {
 
     try {
       const execResult = await adapter.executeRead(this.db, target, validated.normalizedSql);
-      const artifact = this.proposalsRepo.createResultArtifact({
+      const artifact = await this.proposalsRepo.createResultArtifact({
         ownerId: params.ownerId,
         taskId: params.taskId,
         columns: execResult.columns,
@@ -167,8 +165,8 @@ export class SqlExecutor {
         format: 'json',
       });
 
-      this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'executed');
-      this.proposalsRepo.recordQueryRun({
+      await this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'executed');
+      await this.proposalsRepo.recordQueryRun({
         ownerId: params.ownerId,
         taskId: params.taskId,
         proposalId: proposal.id,
@@ -179,7 +177,7 @@ export class SqlExecutor {
         committed: false,
       });
 
-      this.auditRepo.record({
+      await this.auditRepo.record({
         actorId: params.ownerId,
         action: 'sql.read_executed',
         resourceType: 'query_run',
@@ -197,9 +195,9 @@ export class SqlExecutor {
         answer: `${params.explanation}\n\nReturned ${execResult.rowCount} row(s) in ${execResult.durationMs} ms.`,
       };
     } catch (err) {
-      this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'failed');
+      await this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'failed');
       const code = err instanceof AppError ? err.code : 'db.connection_failed';
-      this.proposalsRepo.recordQueryRun({
+      await this.proposalsRepo.recordQueryRun({
         ownerId: params.ownerId,
         taskId: params.taskId,
         proposalId: proposal.id,
@@ -219,7 +217,7 @@ export class SqlExecutor {
     proposalId: string;
     sqlHash: string;
   }) {
-    const sqlWritesEnabled = this.settingsRepo.get<boolean>('sql_writes', false);
+    const sqlWritesEnabled = await this.settingsRepo.get<boolean>('sql_writes', false);
     if (!sqlWritesEnabled) {
       throw new AppError({
         code: 'sql.operation_not_permitted',
@@ -228,7 +226,7 @@ export class SqlExecutor {
       });
     }
 
-    const proposal = this.proposalsRepo.getForOwner(params.ownerId, params.proposalId);
+    const proposal = await this.proposalsRepo.getForOwner(params.ownerId, params.proposalId);
     if (proposal.status !== 'pending') {
       throw new AppError({
         code: 'proposal.invalid_state',
@@ -238,7 +236,7 @@ export class SqlExecutor {
     }
 
     if (new Date(proposal.expires_at).getTime() < Date.now()) {
-      this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'expired');
+      await this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'expired');
       throw new AppError({
         code: 'proposal.expired',
         message: 'This SQL write proposal has expired. Please re-run the prompt.',
@@ -254,8 +252,8 @@ export class SqlExecutor {
       });
     }
 
-    const conn = this.connectionsRepo.getForOwner(params.ownerId, proposal.connection_id);
-    const snap = this.connectionsRepo.getLatestSchemaSnapshot(params.ownerId, conn.id);
+    const conn = await this.connectionsRepo.getForOwner(params.ownerId, proposal.connection_id);
+    const snap = await this.connectionsRepo.getLatestSchemaSnapshot(params.ownerId, conn.id);
     if (!snap || snap.version !== proposal.snapshot_version) {
       throw new AppError({
         code: 'proposal.invalid_state',
@@ -265,10 +263,9 @@ export class SqlExecutor {
     }
 
     const schemaObjects = JSON.parse(snap.objects_json) as SchemaObject[];
-    const defaultRowLimit = this.settingsRepo.get<number>('default_row_limit', 500);
-    const maxRowLimit = this.settingsRepo.get<number>('max_row_limit', 5000);
+    const defaultRowLimit = await this.settingsRepo.get<number>('default_row_limit', 500);
+    const maxRowLimit = await this.settingsRepo.get<number>('max_row_limit', 5000);
 
-    // Re-validate before execution
     validateSqlAgainstSchema({
       sql: proposal.sql_text,
       dialect: conn.db_type,
@@ -278,22 +275,22 @@ export class SqlExecutor {
       maxRowLimit,
     });
 
-    this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'confirmed');
-    const task = this.tasksRepo.findByIdForOwner(proposal.task_id, params.ownerId);
+    await this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'confirmed');
+    const task = await this.tasksRepo.findByIdForOwner(proposal.task_id, params.ownerId);
     if (task.status === 'awaiting_confirmation') {
-      this.tasksRepo.transitionStatus(task.id, 'running', {
+      await this.tasksRepo.transitionStatus(task.id, 'running', {
         progressPct: 80,
         summary: 'Executing confirmed SQL write...',
       });
     }
 
-    const target = this.connectionsService.buildRuntimeTarget(params.ownerId, conn);
+    const target = await this.connectionsService.buildRuntimeTarget(params.ownerId, conn);
     const adapter = getDbAdapter(conn.db_type);
 
     try {
       const writeRes = await adapter.executeWrite(this.db, target, proposal.sql_text);
-      this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'executed');
-      const runId = this.proposalsRepo.recordQueryRun({
+      await this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'executed');
+      const runId = await this.proposalsRepo.recordQueryRun({
         ownerId: params.ownerId,
         taskId: proposal.task_id,
         proposalId: proposal.id,
@@ -304,7 +301,7 @@ export class SqlExecutor {
         committed: true,
       });
 
-      this.auditRepo.record({
+      await this.auditRepo.record({
         actorId: params.ownerId,
         action: 'sql.write_executed',
         resourceType: 'query_run',
@@ -317,23 +314,23 @@ export class SqlExecutor {
         },
       });
 
-      const updatedTask = this.tasksRepo.findById(proposal.task_id);
+      const updatedTask = await this.tasksRepo.findById(proposal.task_id);
       if (updatedTask && updatedTask.status === 'running') {
-        this.tasksRepo.transitionStatus(updatedTask.id, 'succeeded', {
+        await this.tasksRepo.transitionStatus(updatedTask.id, 'succeeded', {
           progressPct: 100,
           summary: `Write committed (${writeRes.affectedRows} row(s) affected).`,
         });
       }
 
       return {
-        proposal: this.proposalsRepo.getForOwner(params.ownerId, proposal.id),
+        proposal: await this.proposalsRepo.getForOwner(params.ownerId, proposal.id),
         affected_rows: writeRes.affectedRows,
         duration_ms: writeRes.durationMs,
       };
     } catch (err) {
-      this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'failed');
+      await this.proposalsRepo.updateStatus(params.ownerId, proposal.id, 'failed');
       const code = err instanceof AppError ? err.code : 'db.connection_failed';
-      this.proposalsRepo.recordQueryRun({
+      await this.proposalsRepo.recordQueryRun({
         ownerId: params.ownerId,
         taskId: proposal.task_id,
         proposalId: proposal.id,
@@ -344,7 +341,7 @@ export class SqlExecutor {
         committed: false,
         errorCode: code,
       });
-      this.auditRepo.record({
+      await this.auditRepo.record({
         actorId: params.ownerId,
         action: 'sql.write_failed',
         resourceType: 'sql_proposal',
@@ -352,9 +349,9 @@ export class SqlExecutor {
         outcome: 'failure',
         metadata: { error_code: code },
       });
-      const updatedTask = this.tasksRepo.findById(proposal.task_id);
+      const updatedTask = await this.tasksRepo.findById(proposal.task_id);
       if (updatedTask && updatedTask.status === 'running') {
-        this.tasksRepo.transitionStatus(updatedTask.id, 'failed', {
+        await this.tasksRepo.transitionStatus(updatedTask.id, 'failed', {
           errorCode: code,
           errorMessage: err instanceof Error ? err.message : 'Write execution rolled back.',
           summary: 'Write transaction rolled back.',
@@ -364,8 +361,8 @@ export class SqlExecutor {
     }
   }
 
-  rejectWriteProposal(ownerId: string, proposalId: string) {
-    const proposal = this.proposalsRepo.getForOwner(ownerId, proposalId);
+  async rejectWriteProposal(ownerId: string, proposalId: string) {
+    const proposal = await this.proposalsRepo.getForOwner(ownerId, proposalId);
     if (proposal.status !== 'pending') {
       throw new AppError({
         code: 'proposal.invalid_state',
@@ -373,8 +370,8 @@ export class SqlExecutor {
         statusCode: 409,
       });
     }
-    this.proposalsRepo.updateStatus(ownerId, proposal.id, 'rejected');
-    this.auditRepo.record({
+    await this.proposalsRepo.updateStatus(ownerId, proposal.id, 'rejected');
+    await this.auditRepo.record({
       actorId: ownerId,
       action: 'sql.proposal_rejected',
       resourceType: 'sql_proposal',
@@ -382,9 +379,9 @@ export class SqlExecutor {
       outcome: 'rejected',
     });
 
-    const task = this.tasksRepo.findById(proposal.task_id);
+    const task = await this.tasksRepo.findById(proposal.task_id);
     if (task && task.status === 'awaiting_confirmation') {
-      this.tasksRepo.transitionStatus(task.id, 'cancelled', {
+      await this.tasksRepo.transitionStatus(task.id, 'cancelled', {
         summary: 'SQL write proposal rejected by user.',
       });
     }

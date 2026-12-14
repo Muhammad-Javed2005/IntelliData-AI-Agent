@@ -1,6 +1,6 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { ConnectionsRepository } from '../connections/connectionsRepo.ts';
 import { AppError } from '../core/errors.ts';
+import type { AppDb } from '../db/database.ts';
 import { FilesRepository } from '../files/filesRepo.ts';
 import { LlmGateway, type LlmTransport } from '../llm/llmGateway.ts';
 import type { TaskRunContext } from '../tasks/tasksService.ts';
@@ -101,7 +101,7 @@ async function withNodeTimeout<T>(nodeName: string, fn: () => Promise<T>): Promi
 }
 
 export class AgentOrchestrator {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
   private readonly runsRepo: AgentRunsRepository;
   private readonly connectionsRepo: ConnectionsRepository;
   private readonly filesRepo: FilesRepository;
@@ -109,7 +109,7 @@ export class AgentOrchestrator {
   private readonly delegates: OrchestratorDelegates;
 
   constructor(
-    db: DatabaseSync,
+    db: AppDb,
     opts?: {
       llmTransport?: LlmTransport;
       delegates?: OrchestratorDelegates;
@@ -133,7 +133,7 @@ export class AgentOrchestrator {
     runningSummary?: string;
     clarificationReply?: string;
   }): Promise<OrchestrationOutcome> {
-    const existing = this.runsRepo.getByTaskId(params.ctx.taskId);
+    const existing = await this.runsRepo.getByTaskId(params.ctx.taskId);
     const state: AgentCheckpointState = existing?.state ?? {
       taskId: params.ctx.taskId,
       ownerId: params.ctx.ownerId,
@@ -152,15 +152,14 @@ export class AgentOrchestrator {
 
     if (params.clarificationReply) {
       state.clarifications.push(params.clarificationReply);
-      // Re-route cleanly incorporating clarification answer
       state.completedNodes = state.completedNodes.filter((n) => n !== 'router' && n !== 'clarify');
       delete state.intent;
       delete state.clarificationQuestion;
       delete state.clarificationOptions;
     }
 
-    const assertActive = () => {
-      if (params.ctx.checkCancelled()) {
+    const assertActive = async () => {
+      if (await params.ctx.checkCancelled()) {
         throw new AppError({
           code: 'task.already_cancelled',
           message: 'Task cancelled during orchestration.',
@@ -176,14 +175,14 @@ export class AgentOrchestrator {
     let contextText = 'No active data source selected.';
 
     await withNodeTimeout('context_loader', async () => {
-      assertActive();
-      params.ctx.reportProgress(20, 'Loading schema and dataset context...');
+      await assertActive();
+      await params.ctx.reportProgress(20, 'Loading schema and dataset context...');
 
       if (state.sourceType === 'connection' && state.sourceId) {
-        const conn = this.connectionsRepo.getForOwner(state.ownerId, state.sourceId);
+        const conn = await this.connectionsRepo.getForOwner(state.ownerId, state.sourceId);
         state.sourceName = conn.name;
         state.dialect = conn.db_type;
-        const snap = this.connectionsRepo.getLatestSchemaSnapshot(state.ownerId, conn.id);
+        const snap = await this.connectionsRepo.getLatestSchemaSnapshot(state.ownerId, conn.id);
         if (snap) {
           snapshotVersion = snap.version;
           state.snapshotVersion = snap.version;
@@ -195,7 +194,7 @@ export class AgentOrchestrator {
         );
         contextText = `Active Database Connection: ${conn.name} (${conn.db_type}), Snapshot v${snapshotVersion}\n${selected.text}`;
       } else if (state.sourceType === 'dataset' && state.sourceId) {
-        const ds = this.filesRepo.getDatasetForOwner(state.ownerId, state.sourceId);
+        const ds = await this.filesRepo.getDatasetForOwner(state.ownerId, state.sourceId);
         state.sourceName = ds.name;
         datasetProfile = JSON.parse(ds.profile_json) as DatasetProfile;
         contextText = selectDatasetContext({
@@ -209,7 +208,7 @@ export class AgentOrchestrator {
       if (!state.completedNodes.includes('context_loader')) {
         state.completedNodes.push('context_loader');
       }
-      this.runsRepo.saveCheckpoint({
+      await this.runsRepo.saveCheckpoint({
         taskId: state.taskId,
         graphVersion: GRAPH_VERSION,
         lastNode: 'context_loader',
@@ -230,8 +229,8 @@ export class AgentOrchestrator {
     // Node 2: router
     if (!state.intent || !state.completedNodes.includes('router')) {
       await withNodeTimeout('router', async () => {
-        assertActive();
-        params.ctx.reportProgress(35, 'Classifying intent...');
+        await assertActive();
+        await params.ctx.reportProgress(35, 'Classifying intent...');
 
         const historyBlock = trimmedHistory.recentTurns
           .map((t) => `${t.role.toUpperCase()}: ${t.content}`)
@@ -262,7 +261,7 @@ export class AgentOrchestrator {
         state.clarificationOptions = routed.data.clarification_options;
         state.completedNodes.push('router');
 
-        this.runsRepo.saveCheckpoint({
+        await this.runsRepo.saveCheckpoint({
           taskId: state.taskId,
           graphVersion: GRAPH_VERSION,
           lastNode: 'router',
@@ -271,9 +270,8 @@ export class AgentOrchestrator {
       });
     }
 
-    assertActive();
+    await assertActive();
 
-    // Conditional Route 1: clarify -> pause task cleanly
     if (state.intent === 'clarify') {
       const question =
         state.clarificationQuestion?.trim() ||
@@ -282,7 +280,7 @@ export class AgentOrchestrator {
       if (!state.completedNodes.includes('clarify')) {
         state.completedNodes.push('clarify');
       }
-      this.runsRepo.saveCheckpoint({
+      await this.runsRepo.saveCheckpoint({
         taskId: state.taskId,
         graphVersion: GRAPH_VERSION,
         lastNode: 'clarify',
@@ -298,13 +296,12 @@ export class AgentOrchestrator {
       };
     }
 
-    // Conditional Route 2: unsupported
     if (state.intent === 'unsupported') {
       const msg =
         'I can help query your connected SQL databases, explore schemas, and run declarative ETL transforms on uploaded datasets. This request falls outside those data workspace capabilities.';
       state.answer = msg;
       state.completedNodes.push('unsupported');
-      this.runsRepo.saveCheckpoint({
+      await this.runsRepo.saveCheckpoint({
         taskId: state.taskId,
         graphVersion: GRAPH_VERSION,
         lastNode: 'unsupported',
@@ -318,11 +315,10 @@ export class AgentOrchestrator {
       };
     }
 
-    // Conditional Route 3: schema_help
     if (state.intent === 'schema_help') {
       const helpRes = await withNodeTimeout('schema_helper', async () => {
-        assertActive();
-        params.ctx.reportProgress(65, 'Inspecting schema metadata...');
+        await assertActive();
+        await params.ctx.reportProgress(65, 'Inspecting schema metadata...');
         const res = await this.llmGateway.callStructured({
           taskId: state.taskId,
           userId: state.ownerId,
@@ -338,7 +334,7 @@ export class AgentOrchestrator {
 
       state.answer = helpRes.answer;
       state.completedNodes.push('schema_helper');
-      this.runsRepo.saveCheckpoint({
+      await this.runsRepo.saveCheckpoint({
         taskId: state.taskId,
         graphVersion: GRAPH_VERSION,
         lastNode: 'schema_helper',
@@ -352,14 +348,13 @@ export class AgentOrchestrator {
       };
     }
 
-    // Conditional Route 4: sql
     if (state.intent === 'sql') {
       if (state.sourceType !== 'connection' || !state.sourceId) {
         const msg =
           'No database connection is selected for this chat. Please attach a database connection in the header source selector to run SQL queries.';
         state.answer = msg;
         state.completedNodes.push('respond');
-        this.runsRepo.saveCheckpoint({
+        await this.runsRepo.saveCheckpoint({
           taskId: state.taskId,
           graphVersion: GRAPH_VERSION,
           lastNode: 'respond',
@@ -370,8 +365,8 @@ export class AgentOrchestrator {
 
       if (!state.sqlDraft) {
         await withNodeTimeout('sql_generator', async () => {
-          assertActive();
-          params.ctx.reportProgress(55, 'Generating SQL proposal...');
+          await assertActive();
+          await params.ctx.reportProgress(55, 'Generating SQL proposal...');
           const res = await this.llmGateway.callStructured({
             taskId: state.taskId,
             userId: state.ownerId,
@@ -384,7 +379,7 @@ export class AgentOrchestrator {
           });
           state.sqlDraft = res.data;
           state.completedNodes.push('sql_generator');
-          this.runsRepo.saveCheckpoint({
+          await this.runsRepo.saveCheckpoint({
             taskId: state.taskId,
             graphVersion: GRAPH_VERSION,
             lastNode: 'sql_generator',
@@ -393,10 +388,10 @@ export class AgentOrchestrator {
         });
       }
 
-      // Idempotency guard against duplicate execution if query_runs already recorded a succeeded run
-      const existingQueryRun = this.db
-        .prepare("SELECT id FROM query_runs WHERE task_id = ? AND status = 'succeeded' LIMIT 1")
-        .get(state.taskId) as { id: string } | undefined;
+      const existingQueryRun = await this.db.get<{ id: string }>(
+        "SELECT id FROM query_runs WHERE task_id = ? AND status = 'succeeded' LIMIT 1",
+        state.taskId
+      );
 
       if (existingQueryRun && state.answer) {
         return {
@@ -411,8 +406,8 @@ export class AgentOrchestrator {
 
       if (this.delegates.executeSqlRequest && state.sqlDraft) {
         const execOutcome = await withNodeTimeout('sql_execute', async () => {
-          assertActive();
-          params.ctx.reportProgress(75, 'Validating and executing SQL...');
+          await assertActive();
+          await params.ctx.reportProgress(75, 'Validating and executing SQL...');
           return this.delegates.executeSqlRequest!({
             ctx: params.ctx,
             state,
@@ -427,9 +422,8 @@ export class AgentOrchestrator {
         state.answer = execOutcome.answer;
         state.completedNodes.push('sql_execute');
 
-        // Advisory review node (never overrides deterministic validator rejections)
         await withNodeTimeout('review', async () => {
-          assertActive();
+          await assertActive();
           try {
             const rev = await this.llmGateway.callStructured({
               taskId: state.taskId,
@@ -448,7 +442,7 @@ export class AgentOrchestrator {
           state.completedNodes.push('review');
         });
 
-        this.runsRepo.saveCheckpoint({
+        await this.runsRepo.saveCheckpoint({
           taskId: state.taskId,
           graphVersion: GRAPH_VERSION,
           lastNode: 'respond',
@@ -467,7 +461,7 @@ export class AgentOrchestrator {
 
       state.answer = `Prepared SQL proposal:\n${state.sqlDraft?.sql_text ?? ''}`;
       state.completedNodes.push('respond');
-      this.runsRepo.saveCheckpoint({
+      await this.runsRepo.saveCheckpoint({
         taskId: state.taskId,
         graphVersion: GRAPH_VERSION,
         lastNode: 'respond',
@@ -481,13 +475,12 @@ export class AgentOrchestrator {
       };
     }
 
-    // Conditional Route 5: etl
     if (state.sourceType !== 'dataset' || !state.sourceId || !datasetProfile) {
       const msg =
         'No uploaded dataset is selected for this chat. Please attach a CSV, JSON, or Excel dataset to run ETL transformations.';
       state.answer = msg;
       state.completedNodes.push('respond');
-      this.runsRepo.saveCheckpoint({
+      await this.runsRepo.saveCheckpoint({
         taskId: state.taskId,
         graphVersion: GRAPH_VERSION,
         lastNode: 'respond',
@@ -498,8 +491,8 @@ export class AgentOrchestrator {
 
     if (this.delegates.executeEtlRequest) {
       const etlOutcome = await withNodeTimeout('etl_execute', async () => {
-        assertActive();
-        params.ctx.reportProgress(70, 'Planning and executing ETL transform...');
+        await assertActive();
+        await params.ctx.reportProgress(70, 'Planning and executing ETL transform...');
         return this.delegates.executeEtlRequest!({
           ctx: params.ctx,
           state,
@@ -512,7 +505,7 @@ export class AgentOrchestrator {
       state.artifactId = etlOutcome.artifactId;
       state.answer = etlOutcome.answer;
       state.completedNodes.push('etl_execute', 'respond');
-      this.runsRepo.saveCheckpoint({
+      await this.runsRepo.saveCheckpoint({
         taskId: state.taskId,
         graphVersion: GRAPH_VERSION,
         lastNode: 'respond',
@@ -531,7 +524,7 @@ export class AgentOrchestrator {
 
     state.answer = 'ETL plan step ready.';
     state.completedNodes.push('respond');
-    this.runsRepo.saveCheckpoint({
+    await this.runsRepo.saveCheckpoint({
       taskId: state.taskId,
       graphVersion: GRAPH_VERSION,
       lastNode: 'respond',

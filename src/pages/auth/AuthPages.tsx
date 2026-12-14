@@ -4,10 +4,34 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiRequest, ApiClientError } from '../../lib/api';
+import { signInWithGoogle } from '../../lib/firebase';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { FormField, Input, PasswordInput } from '../../components/ui/FormControls';
 import { Dialog } from '../../components/ui/Dialog';
+
+function GoogleGlyph() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
+}
 
 interface DevMailItem {
   id: string;
@@ -147,12 +171,13 @@ function AuthShell({
 }
 
 export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { login } = useAuth();
+  const { login, loginWithFirebaseToken } = useAuth();
   const { pushToast } = useToast();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [bootstrapStatus, setBootstrapStatus] = useState<{
     needs_bootstrap: boolean;
     passcode_required: boolean;
@@ -214,6 +239,31 @@ export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }
       setError(err instanceof ApiClientError ? err.message : 'Unable to claim admin account.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setGoogleSubmitting(true);
+    try {
+      const cred = await signInWithGoogle();
+      const idToken = await cred.user.getIdToken();
+      await loginWithFirebaseToken(idToken);
+      onNavigate('/');
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Google sign-in failed.'
+      );
+    } finally {
+      setGoogleSubmitting(false);
     }
   };
 
@@ -316,6 +366,30 @@ export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }
           {showAdminClaim ? 'Claim administrator & sign in' : 'Sign in'}
         </Button>
 
+        {!showAdminClaim && (
+          <>
+            <div className="relative my-2 flex items-center">
+              <div className="flex-grow border-t border-[var(--border-default)]" />
+              <span className="mx-3 text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                or
+              </span>
+              <div className="flex-grow border-t border-[var(--border-default)]" />
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              loading={googleSubmitting}
+              onClick={handleGoogleSignIn}
+              className="w-full"
+            >
+              <GoogleGlyph />
+              <span>Continue with Google</span>
+            </Button>
+          </>
+        )}
+
         <div className="pt-2 text-center text-xs text-[var(--text-secondary)]">
           {showAdminClaim ? (
             <button
@@ -344,13 +418,45 @@ export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }
 }
 
 export function RegisterPage({ onNavigate }: { onNavigate: (path: string) => void }) {
+  const { loginWithFirebaseToken } = useAuth();
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [deliveryInfo, setDeliveryInfo] = useState<{
+    delivered: boolean;
+    mode: string;
+    detail?: string;
+  } | null>(null);
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setGoogleSubmitting(true);
+    try {
+      const cred = await signInWithGoogle();
+      const idToken = await cred.user.getIdToken();
+      await loginWithFirebaseToken(idToken);
+      onNavigate('/');
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Google sign-in failed.'
+      );
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -361,11 +467,14 @@ export function RegisterPage({ onNavigate }: { onNavigate: (path: string) => voi
     }
     setSubmitting(true);
     try {
-      await apiRequest('/v1/auth/register', {
+      const res = await apiRequest<{
+        email_delivery?: { delivered: boolean; mode: string; detail?: string };
+      }>('/v1/auth/register', {
         method: 'POST',
         body: JSON.stringify({ email, password, display_name: displayName || undefined }),
         skipAuthRefresh: true,
       });
+      setDeliveryInfo(res.email_delivery ?? null);
       setRegisteredEmail(email);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to register.');
@@ -375,21 +484,41 @@ export function RegisterPage({ onNavigate }: { onNavigate: (path: string) => voi
   };
 
   if (registeredEmail) {
+    const failedDelivery = deliveryInfo && !deliveryInfo.delivered;
     return (
       <AuthShell
-        title="Check your email"
+        title={failedDelivery ? 'Account created — email not delivered' : 'Check your email'}
         subtitle="Verification is required before accessing data connections or AI workflows."
         onNavigate={onNavigate}
       >
         <div className="space-y-4">
-          <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-start gap-3">
-            <Mail className="w-5 h-5 text-[var(--accent-primary)] shrink-0 mt-0.5" />
-            <div className="text-sm text-[var(--text-secondary)]">
-              We sent a verification link to{' '}
-              <span className="font-semibold text-[var(--text-primary)]">{registeredEmail}</span>.
-              In local preview, open <span className="font-semibold">Dev Inbox</span> in the top-right corner to inspect the link.
+          {failedDelivery ? (
+            <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-700/60 flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-[var(--status-warning)] shrink-0 mt-0.5" />
+              <div className="text-sm text-[var(--text-primary)] space-y-1">
+                <p className="font-medium">
+                  Your account was created for <span className="font-semibold">{registeredEmail}</span>, but the verification email could not be sent.
+                </p>
+                {deliveryInfo?.detail && (
+                  <p className="text-xs text-[var(--text-secondary)]">{deliveryInfo.detail}</p>
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-start gap-3">
+              <Mail className="w-5 h-5 text-[var(--accent-primary)] shrink-0 mt-0.5" />
+              <div className="text-sm text-[var(--text-secondary)]">
+                We sent a verification link to{' '}
+                <span className="font-semibold text-[var(--text-primary)]">{registeredEmail}</span>.
+                {deliveryInfo?.mode === 'dev_outbox' && (
+                  <>
+                    {' '}
+                    In local preview, open <span className="font-semibold">Dev Inbox</span> in the top-right corner to inspect the link.
+                  </>
+                )}
+              </div>
+            </div>
+          )}
           <Button size="lg" className="w-full" onClick={() => onNavigate('/login')}>
             Continue to sign in
           </Button>
@@ -462,6 +591,26 @@ export function RegisterPage({ onNavigate }: { onNavigate: (path: string) => voi
 
         <Button type="submit" size="lg" loading={submitting} className="w-full">
           Create account
+        </Button>
+
+        <div className="relative my-2 flex items-center">
+          <div className="flex-grow border-t border-[var(--border-default)]" />
+          <span className="mx-3 text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+            or
+          </span>
+          <div className="flex-grow border-t border-[var(--border-default)]" />
+        </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          loading={googleSubmitting}
+          onClick={handleGoogleSignIn}
+          className="w-full"
+        >
+          <GoogleGlyph />
+          <span>Continue with Google</span>
         </Button>
 
         <div className="pt-2 text-center text-xs text-[var(--text-secondary)]">

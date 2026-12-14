@@ -1,10 +1,10 @@
 import { EventEmitter } from 'node:events';
-import type { DatabaseSync } from 'node:sqlite';
 import { AuthRepository } from '../auth/authRepo.ts';
 import { AppError } from '../core/errors.ts';
 import { withResourceLock } from '../core/locks.ts';
 import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
 import { logger } from '../core/logger.ts';
+import type { AppDb } from '../db/database.ts';
 import {
   TERMINAL_STATUSES,
   TasksRepository,
@@ -17,8 +17,8 @@ export interface TaskRunContext {
   taskId: string;
   ownerId: string;
   correlationId: string;
-  checkCancelled: () => boolean;
-  reportProgress: (pct: number, summary: string, detail?: Record<string, unknown>) => void;
+  checkCancelled: () => Promise<boolean>;
+  reportProgress: (pct: number, summary: string, detail?: Record<string, unknown>) => Promise<void>;
 }
 
 const taskEmitter = new EventEmitter();
@@ -38,19 +38,19 @@ function emitTaskEvent(task: TaskRow, event: TaskEventRow): void {
 }
 
 export class TasksService {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDb;
   private readonly repo: TasksRepository;
   private readonly settingsRepo: PlatformSettingsRepository;
   private readonly authRepo: AuthRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDb) {
     this.db = db;
     this.repo = new TasksRepository(db);
     this.settingsRepo = new PlatformSettingsRepository(db);
     this.authRepo = new AuthRepository(db);
   }
 
-  enqueueTask(params: {
+  async enqueueTask(params: {
     ownerId: string;
     chatId?: string | null;
     type: string;
@@ -58,20 +58,18 @@ export class TasksService {
     idempotencyKey?: string | null;
     summary?: string;
     correlationId: string;
-  }): { task: TaskRow; created: boolean } {
-    const userLimit = this.settingsRepo.get<number>('max_concurrent_tasks_per_user', 3);
-    const globalLimit = this.settingsRepo.get<number>('global_queue_limit', 50);
+  }): Promise<{ task: TaskRow; created: boolean }> {
+    const userLimit = await this.settingsRepo.get<number>('max_concurrent_tasks_per_user', 3);
+    const globalLimit = await this.settingsRepo.get<number>('global_queue_limit', 50);
 
-    // Check idempotency before concurrency limits so duplicate submissions return existing task
     if (params.idempotencyKey) {
-      const existing = this.repo.createTask(params);
+      const existing = await this.repo.createTask(params);
       if (!existing.created) {
         return existing;
       }
-      // Fall through if newly created — verify limits cleanly
-      const activeUser = this.repo.countActiveByOwner(params.ownerId);
+      const activeUser = await this.repo.countActiveByOwner(params.ownerId);
       if (activeUser > userLimit) {
-        this.repo.transitionStatus(existing.task.id, 'failed', {
+        await this.repo.transitionStatus(existing.task.id, 'failed', {
           errorCode: 'task.concurrency_limit',
           errorMessage: `Maximum concurrent tasks per user (${userLimit}) reached.`,
         });
@@ -85,7 +83,7 @@ export class TasksService {
       return existing;
     }
 
-    const activeUser = this.repo.countActiveByOwner(params.ownerId);
+    const activeUser = await this.repo.countActiveByOwner(params.ownerId);
     if (activeUser >= userLimit) {
       throw new AppError({
         code: 'task.concurrency_limit',
@@ -95,7 +93,7 @@ export class TasksService {
       });
     }
 
-    const totalActive = this.repo.countTotalActive();
+    const totalActive = await this.repo.countTotalActive();
     if (totalActive >= globalLimit) {
       throw new AppError({
         code: 'queue.unavailable',
@@ -108,7 +106,7 @@ export class TasksService {
     return this.repo.createTask(params);
   }
 
-  transition(
+  async transition(
     taskId: string,
     toStatus: TaskStatus,
     opts?: {
@@ -118,41 +116,47 @@ export class TasksService {
       errorMessage?: string | null;
       detail?: Record<string, unknown>;
     }
-  ): TaskRow {
-    const { task, event } = this.repo.transitionStatus(taskId, toStatus, opts);
+  ): Promise<TaskRow> {
+    const { task, event } = await this.repo.transitionStatus(taskId, toStatus, opts);
     emitTaskEvent(task, event);
     return task;
   }
 
-  cancelTask(taskId: string, ownerId: string): TaskRow {
-    const { task, event } = this.repo.requestCancellation(taskId, ownerId);
+  async cancelTask(taskId: string, ownerId: string): Promise<TaskRow> {
+    const { task, event } = await this.repo.requestCancellation(taskId, ownerId);
     if (event) {
       emitTaskEvent(task, event);
     }
     return task;
   }
 
-  getTaskDetails(taskId: string, ownerId: string): {
+  async getTaskDetails(taskId: string, ownerId: string): Promise<{
     task: TaskRow;
     events: TaskEventRow[];
     proposal: Record<string, unknown> | null;
     artifact: Record<string, unknown> | null;
     etl_plan: Record<string, unknown> | null;
-  } {
-    const task = this.repo.findByIdForOwner(taskId, ownerId);
-    const events = this.repo.listEvents(task.id);
+  }> {
+    const task = await this.repo.findByIdForOwner(taskId, ownerId);
+    const events = await this.repo.listEvents(task.id);
 
-    const proposalRow = this.db
-      .prepare('SELECT * FROM sql_proposals WHERE task_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1')
-      .get(task.id, ownerId) as Record<string, unknown> | undefined;
+    const proposalRow = await this.db.get<Record<string, unknown>>(
+      'SELECT * FROM sql_proposals WHERE task_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1',
+      task.id,
+      ownerId
+    );
 
-    const artifactRow = this.db
-      .prepare('SELECT * FROM result_artifacts WHERE task_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1')
-      .get(task.id, ownerId) as Record<string, unknown> | undefined;
+    const artifactRow = await this.db.get<Record<string, unknown>>(
+      'SELECT * FROM result_artifacts WHERE task_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1',
+      task.id,
+      ownerId
+    );
 
-    const etlPlanRow = this.db
-      .prepare('SELECT * FROM etl_plans WHERE task_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1')
-      .get(task.id, ownerId) as Record<string, unknown> | undefined;
+    const etlPlanRow = await this.db.get<Record<string, unknown>>(
+      'SELECT * FROM etl_plans WHERE task_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1',
+      task.id,
+      ownerId
+    );
 
     return {
       task,
@@ -163,20 +167,14 @@ export class TasksService {
     };
   }
 
-  listTasks(
+  async listTasks(
     ownerId: string,
     opts?: { status?: string; type?: string; chatId?: string; limit?: number; offset?: number }
   ) {
     return this.repo.listByOwner(ownerId, opts);
   }
 
-  /**
-   * Executes a task asynchronously in the background (or awaited in tests), enforcing:
-   * - Active account re-verification (ER-013 / P5.2)
-   * - Per-chat resource locking
-   * - Pre-completion cancellation check (discards late outputs if cancelled mid-flight)
-   */
-  runBackground(
+  async runBackground(
     taskId: string,
     runner: (ctx: TaskRunContext) => Promise<{
       status?: TaskStatus;
@@ -184,14 +182,14 @@ export class TasksService {
       detail?: Record<string, unknown>;
     }>
   ): Promise<TaskRow | null> {
-    const initial = this.repo.findById(taskId);
-    if (!initial) return Promise.resolve(null);
+    const initial = await this.repo.findById(taskId);
+    if (!initial) return null;
 
     const lockKey = initial.chat_id ? `chat:${initial.chat_id}` : `task:${taskId}`;
 
     const promise = withResourceLock(lockKey, async () => {
-      const task = this.repo.findById(taskId);
-      if (!task || TERMINAL_STATUSES.has(task.status) || this.repo.isCancellationRequested(taskId)) {
+      const task = await this.repo.findById(taskId);
+      if (!task || TERMINAL_STATUSES.has(task.status) || (await this.repo.isCancellationRequested(taskId))) {
         if (task && !TERMINAL_STATUSES.has(task.status)) {
           return this.transition(taskId, 'cancelled', {
             summary: 'Cancelled before execution.',
@@ -200,8 +198,7 @@ export class TasksService {
         return task;
       }
 
-      // Re-verify owner account is still active and verified
-      const user = this.authRepo.findUserById(task.owner_id);
+      const user = await this.authRepo.findUserById(task.owner_id);
       if (!user || user.status !== 'active' || !user.email_verified_at) {
         return this.transition(taskId, 'failed', {
           errorCode: 'auth.forbidden',
@@ -210,7 +207,7 @@ export class TasksService {
         });
       }
 
-      this.transition(taskId, 'running', {
+      await this.transition(taskId, 'running', {
         progressPct: 10,
         summary: 'Starting execution...',
       });
@@ -220,11 +217,11 @@ export class TasksService {
         ownerId: task.owner_id,
         correlationId: task.correlation_id,
         checkCancelled: () => this.repo.isCancellationRequested(task.id),
-        reportProgress: (pct, summary, detail) => {
-          if (this.repo.isCancellationRequested(task.id)) return;
-          const current = this.repo.findById(task.id);
+        reportProgress: async (pct, summary, detail) => {
+          if (await this.repo.isCancellationRequested(task.id)) return;
+          const current = await this.repo.findById(task.id);
           if (current && current.status === 'running') {
-            this.transition(task.id, 'running', {
+            await this.transition(task.id, 'running', {
               progressPct: Math.min(99, Math.max(0, pct)),
               summary,
               detail,
@@ -236,13 +233,12 @@ export class TasksService {
       try {
         const result = await runner(ctx);
 
-        // Discard late response if cancellation arrived mid-execution
-        if (this.repo.isCancellationRequested(task.id)) {
+        if (await this.repo.isCancellationRequested(task.id)) {
           logger.info('Discarding late task output due to cancellation', {
             task_id: task.id,
             correlation_id: task.correlation_id,
           });
-          const latest = this.repo.findById(task.id);
+          const latest = await this.repo.findById(task.id);
           if (latest && !TERMINAL_STATUSES.has(latest.status)) {
             return this.transition(task.id, 'cancelled', {
               summary: 'Cancelled while running; output discarded.',
@@ -258,8 +254,8 @@ export class TasksService {
           detail: result.detail,
         });
       } catch (err) {
-        if (this.repo.isCancellationRequested(task.id)) {
-          const latest = this.repo.findById(task.id);
+        if (await this.repo.isCancellationRequested(task.id)) {
+          const latest = await this.repo.findById(task.id);
           if (latest && !TERMINAL_STATUSES.has(latest.status)) {
             return this.transition(task.id, 'cancelled', {
               summary: 'Cancelled by user.',
@@ -277,7 +273,7 @@ export class TasksService {
                 statusCode: 500,
               });
 
-        const latest = this.repo.findById(task.id);
+        const latest = await this.repo.findById(task.id);
         if (latest && !TERMINAL_STATUSES.has(latest.status)) {
           return this.transition(task.id, 'failed', {
             errorCode: appErr.code,
@@ -299,7 +295,7 @@ export class TasksService {
     return promise;
   }
 
-  sweepStuck(maxAgeMs?: number): number {
+  async sweepStuck(maxAgeMs?: number): Promise<number> {
     return this.repo.sweepStuckTasks(maxAgeMs);
   }
 }

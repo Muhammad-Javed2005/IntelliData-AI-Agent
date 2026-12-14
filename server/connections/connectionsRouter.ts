@@ -14,9 +14,13 @@ export function createConnectionsRouter(): express.Router {
 
   const testLimiter = rateLimitMiddleware('conn_test', 20, 60_000);
 
-  router.get('/', (req: AuthenticatedRequest, res: Response) => {
-    const svc = new ConnectionsService(getAppDb());
-    res.json({ connections: svc.listConnections(req.user!.id) });
+  router.get('/', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const svc = new ConnectionsService(getAppDb());
+      res.json({ connections: await svc.listConnections(req.user!.id) });
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.post('/test', testLimiter, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
@@ -84,10 +88,10 @@ export function createConnectionsRouter(): express.Router {
     }
   });
 
-  router.get('/:id', (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.get('/:id', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const svc = new ConnectionsService(getAppDb());
-      res.json(svc.getConnection(req.user!.id, String(req.params.id)));
+      res.json(await svc.getConnection(req.user!.id, String(req.params.id)));
     } catch (err) {
       next(err);
     }
@@ -120,10 +124,10 @@ export function createConnectionsRouter(): express.Router {
     }
   });
 
-  router.delete('/:id', (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.delete('/:id', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const svc = new ConnectionsService(getAppDb());
-      svc.deleteConnection(req.user!.id, String(req.params.id));
+      await svc.deleteConnection(req.user!.id, String(req.params.id));
       res.status(204).send();
     } catch (err) {
       next(err);
@@ -149,10 +153,10 @@ export function createConnectionsRouter(): express.Router {
     }
   });
 
-  router.get('/:id/schema', (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  router.get('/:id/schema', async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const svc = new ConnectionsService(getAppDb());
-      const snapshot = svc.getLatestSchema(req.user!.id, String(req.params.id));
+      const snapshot = await svc.getLatestSchema(req.user!.id, String(req.params.id));
       res.json({ snapshot });
     } catch (err) {
       next(err);

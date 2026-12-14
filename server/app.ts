@@ -16,13 +16,14 @@ export interface AppRouterRegistrar {
 export function createApiApp(registerV1Routes?: AppRouterRegistrar): express.Express {
   const settings = getSettings();
   registerSecretForRedaction(settings.geminiApiKey);
+  registerSecretForRedaction(process.env.CUSTOM_GEMINI_API_KEY?.trim());
+  registerSecretForRedaction(process.env.GEMINI_API_KEY?.trim());
   registerSecretForRedaction(settings.resendApiKey);
+  registerSecretForRedaction(settings.smtpPass);
   registerSecretForRedaction(settings.jwtSigningSecret);
   registerSecretForRedaction(settings.keyEncryptionSecret);
   registerSecretForRedaction(settings.previousKeyEncryptionSecret);
   registerSecretForRedaction(settings.adminPasscode);
-
-  const db = getAppDb();
 
   const app = express();
   app.disable('x-powered-by');
@@ -47,14 +48,14 @@ export function createApiApp(registerV1Routes?: AppRouterRegistrar): express.Exp
   app.use(cookieParser());
   app.use(express.json({ limit: '5mb' }));
 
-  // Health & readiness checks (NFR-036, P1.1)
+  // Health & readiness checks (NFR-036, P1.1) — /health never touches DB
   app.get('/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', service: 'intellidata-api', timestamp: new Date().toISOString() });
   });
 
-  app.get('/ready', (_req: Request, res: Response) => {
+  app.get('/ready', async (_req: Request, res: Response) => {
     try {
-      db.prepare('SELECT 1').get();
+      await getAppDb().get('SELECT 1');
       const storageDir = path.resolve(settings.dataDir, 'storage');
       fs.mkdirSync(storageDir, { recursive: true });
       res.json({

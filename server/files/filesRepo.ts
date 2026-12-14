@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { AppDbExecutor } from '../db/database.ts';
 import { OwnerScopedRepository } from '../repositories/base.ts';
 
 export interface UploadedFileRow {
@@ -43,12 +43,20 @@ export interface DatasetRow {
   created_at: string;
 }
 
+function normalizeFileRow(row: UploadedFileRow): UploadedFileRow {
+  return { ...row, size_bytes: Number(row.size_bytes) };
+}
+
+function normalizeSessionRow(row: UploadSessionRow): UploadSessionRow {
+  return { ...row, declared_size: Number(row.declared_size) };
+}
+
 export class FilesRepository extends OwnerScopedRepository {
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     super(db);
   }
 
-  createUploadSession(params: {
+  async createUploadSession(params: {
     id: string;
     ownerId: string;
     targetName: string;
@@ -57,56 +65,61 @@ export class FilesRepository extends OwnerScopedRepository {
     chunkSize: number;
     totalParts: number;
     expiresAt: string;
-  }): UploadSessionRow {
+  }): Promise<UploadSessionRow> {
     this.requireOwnerId(params.ownerId);
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO upload_sessions
-         (id, owner_id, target_name, declared_size, content_type, chunk_size, total_parts, parts_json, status, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'open', ?, ?)`
-      )
-      .run(
-        params.id,
-        params.ownerId,
-        params.targetName,
-        params.declaredSize,
-        params.contentType,
-        params.chunkSize,
-        params.totalParts,
-        params.expiresAt,
-        now
-      );
+    await this.db.run(
+      `INSERT INTO upload_sessions
+       (id, owner_id, target_name, declared_size, content_type, chunk_size, total_parts, parts_json, status, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'open', ?, ?)`,
+      params.id,
+      params.ownerId,
+      params.targetName,
+      params.declaredSize,
+      params.contentType,
+      params.chunkSize,
+      params.totalParts,
+      params.expiresAt,
+      now
+    );
     return this.getUploadSessionForOwner(params.ownerId, params.id);
   }
 
-  getUploadSessionForOwner(ownerId: string, sessionId: string): UploadSessionRow {
+  async getUploadSessionForOwner(ownerId: string, sessionId: string): Promise<UploadSessionRow> {
     this.requireOwnerId(ownerId);
-    const row = this.db
-      .prepare('SELECT * FROM upload_sessions WHERE id = ? AND owner_id = ?')
-      .get(sessionId, ownerId) as unknown as UploadSessionRow | undefined;
-    return this.assertFound(row, 'Upload session');
+    const row = await this.db.get<UploadSessionRow>(
+      'SELECT * FROM upload_sessions WHERE id = ? AND owner_id = ?',
+      sessionId,
+      ownerId
+    );
+    return normalizeSessionRow(this.assertFound(row, 'Upload session'));
   }
 
-  updateSessionParts(ownerId: string, sessionId: string, parts: number[]): void {
-    this.getUploadSessionForOwner(ownerId, sessionId);
-    this.db
-      .prepare('UPDATE upload_sessions SET parts_json = ? WHERE id = ? AND owner_id = ?')
-      .run(JSON.stringify(parts), sessionId, ownerId);
+  async updateSessionParts(ownerId: string, sessionId: string, parts: number[]): Promise<void> {
+    await this.getUploadSessionForOwner(ownerId, sessionId);
+    await this.db.run(
+      'UPDATE upload_sessions SET parts_json = ? WHERE id = ? AND owner_id = ?',
+      JSON.stringify(parts),
+      sessionId,
+      ownerId
+    );
   }
 
-  updateSessionStatus(
+  async updateSessionStatus(
     ownerId: string,
     sessionId: string,
     status: 'open' | 'completed' | 'failed' | 'expired'
-  ): void {
-    this.getUploadSessionForOwner(ownerId, sessionId);
-    this.db
-      .prepare('UPDATE upload_sessions SET status = ? WHERE id = ? AND owner_id = ?')
-      .run(status, sessionId, ownerId);
+  ): Promise<void> {
+    await this.getUploadSessionForOwner(ownerId, sessionId);
+    await this.db.run(
+      'UPDATE upload_sessions SET status = ? WHERE id = ? AND owner_id = ?',
+      status,
+      sessionId,
+      ownerId
+    );
   }
 
-  createUploadedFile(params: {
+  async createUploadedFile(params: {
     id: string;
     ownerId: string;
     originalName: string;
@@ -116,53 +129,56 @@ export class FilesRepository extends OwnerScopedRepository {
     fileExt: string;
     checksum: string;
     expiresAt: string;
-  }): UploadedFileRow {
+  }): Promise<UploadedFileRow> {
     this.requireOwnerId(params.ownerId);
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO uploaded_files
-         (id, owner_id, original_name, storage_key, size_bytes, content_type, file_ext, checksum, status, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)`
-      )
-      .run(
-        params.id,
-        params.ownerId,
-        params.originalName,
-        params.storageKey,
-        params.sizeBytes,
-        params.contentType,
-        params.fileExt,
-        params.checksum,
-        params.expiresAt,
-        now
-      );
+    await this.db.run(
+      `INSERT INTO uploaded_files
+       (id, owner_id, original_name, storage_key, size_bytes, content_type, file_ext, checksum, status, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)`,
+      params.id,
+      params.ownerId,
+      params.originalName,
+      params.storageKey,
+      params.sizeBytes,
+      params.contentType,
+      params.fileExt,
+      params.checksum,
+      params.expiresAt,
+      now
+    );
     return this.getFileForOwner(params.ownerId, params.id);
   }
 
-  listFilesForOwner(ownerId: string): UploadedFileRow[] {
+  async listFilesForOwner(ownerId: string): Promise<UploadedFileRow[]> {
     this.requireOwnerId(ownerId);
-    return this.db
-      .prepare("SELECT * FROM uploaded_files WHERE owner_id = ? AND status = 'ready' ORDER BY created_at DESC")
-      .all(ownerId) as unknown as UploadedFileRow[];
+    const rows = await this.db.all<UploadedFileRow>(
+      "SELECT * FROM uploaded_files WHERE owner_id = ? AND status = 'ready' ORDER BY created_at DESC",
+      ownerId
+    );
+    return rows.map(normalizeFileRow);
   }
 
-  getFileForOwner(ownerId: string, fileId: string): UploadedFileRow {
+  async getFileForOwner(ownerId: string, fileId: string): Promise<UploadedFileRow> {
     this.requireOwnerId(ownerId);
-    const row = this.db
-      .prepare("SELECT * FROM uploaded_files WHERE id = ? AND owner_id = ? AND status = 'ready'")
-      .get(fileId, ownerId) as unknown as UploadedFileRow | undefined;
-    return this.assertFound(row, 'File');
+    const row = await this.db.get<UploadedFileRow>(
+      "SELECT * FROM uploaded_files WHERE id = ? AND owner_id = ? AND status = 'ready'",
+      fileId,
+      ownerId
+    );
+    return normalizeFileRow(this.assertFound(row, 'File'));
   }
 
-  markFileDeleted(ownerId: string, fileId: string): void {
-    this.getFileForOwner(ownerId, fileId);
-    this.db
-      .prepare("UPDATE uploaded_files SET status = 'deleted' WHERE id = ? AND owner_id = ?")
-      .run(fileId, ownerId);
+  async markFileDeleted(ownerId: string, fileId: string): Promise<void> {
+    await this.getFileForOwner(ownerId, fileId);
+    await this.db.run(
+      "UPDATE uploaded_files SET status = 'deleted' WHERE id = ? AND owner_id = ?",
+      fileId,
+      ownerId
+    );
   }
 
-  createDataset(params: {
+  async createDataset(params: {
     id: string;
     ownerId: string;
     fileId: string;
@@ -173,69 +189,79 @@ export class FilesRepository extends OwnerScopedRepository {
     columnCount: number;
     profileJson: string;
     warningsJson: string;
-  }): DatasetRow {
+  }): Promise<DatasetRow> {
     this.requireOwnerId(params.ownerId);
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO datasets
-         (id, owner_id, file_id, name, worksheet, available_worksheets_json, row_count, column_count, profile_json, warnings_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        params.id,
-        params.ownerId,
-        params.fileId,
-        params.name,
-        params.worksheet,
-        JSON.stringify(params.availableWorksheets),
-        params.rowCount,
-        params.columnCount,
-        params.profileJson,
-        params.warningsJson,
-        now
-      );
+    await this.db.run(
+      `INSERT INTO datasets
+       (id, owner_id, file_id, name, worksheet, available_worksheets_json, row_count, column_count, profile_json, warnings_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params.id,
+      params.ownerId,
+      params.fileId,
+      params.name,
+      params.worksheet,
+      JSON.stringify(params.availableWorksheets),
+      params.rowCount,
+      params.columnCount,
+      params.profileJson,
+      params.warningsJson,
+      now
+    );
     return this.getDatasetForOwner(params.ownerId, params.id);
   }
 
-  listDatasetsForOwner(ownerId: string): Array<DatasetRow & { file_ext: string; size_bytes: number; expires_at: string }> {
+  async listDatasetsForOwner(
+    ownerId: string
+  ): Promise<Array<DatasetRow & { file_ext: string; size_bytes: number; expires_at: string }>> {
     this.requireOwnerId(ownerId);
-    return this.db
-      .prepare(
-        `SELECT d.*, f.file_ext, f.size_bytes, f.expires_at
-         FROM datasets d
-         JOIN uploaded_files f ON f.id = d.file_id
-         WHERE d.owner_id = ? AND f.status = 'ready'
-         ORDER BY d.created_at DESC`
-      )
-      .all(ownerId) as unknown as Array<DatasetRow & { file_ext: string; size_bytes: number; expires_at: string }>;
+    const rows = await this.db.all<
+      DatasetRow & { file_ext: string; size_bytes: number; expires_at: string }
+    >(
+      `SELECT d.*, f.file_ext, f.size_bytes, f.expires_at
+       FROM datasets d
+       JOIN uploaded_files f ON f.id = d.file_id
+       WHERE d.owner_id = ? AND f.status = 'ready'
+       ORDER BY d.created_at DESC`,
+      ownerId
+    );
+    return rows.map((r) => ({ ...r, size_bytes: Number(r.size_bytes) }));
   }
 
-  getDatasetForOwner(
+  async getDatasetForOwner(
     ownerId: string,
     datasetId: string
-  ): DatasetRow & { file_ext: string; size_bytes: number; expires_at: string; storage_key: string; original_name: string } {
+  ): Promise<
+    DatasetRow & {
+      file_ext: string;
+      size_bytes: number;
+      expires_at: string;
+      storage_key: string;
+      original_name: string;
+    }
+  > {
     this.requireOwnerId(ownerId);
-    const row = this.db
-      .prepare(
-        `SELECT d.*, f.file_ext, f.size_bytes, f.expires_at, f.storage_key, f.original_name
-         FROM datasets d
-         JOIN uploaded_files f ON f.id = d.file_id
-         WHERE d.id = ? AND d.owner_id = ? AND f.status = 'ready'`
-      )
-      .get(datasetId, ownerId) as unknown as
-      | (DatasetRow & {
-          file_ext: string;
-          size_bytes: number;
-          expires_at: string;
-          storage_key: string;
-          original_name: string;
-        })
-      | undefined;
-    return this.assertFound(row, 'Dataset');
+    const row = await this.db.get<
+      DatasetRow & {
+        file_ext: string;
+        size_bytes: number;
+        expires_at: string;
+        storage_key: string;
+        original_name: string;
+      }
+    >(
+      `SELECT d.*, f.file_ext, f.size_bytes, f.expires_at, f.storage_key, f.original_name
+       FROM datasets d
+       JOIN uploaded_files f ON f.id = d.file_id
+       WHERE d.id = ? AND d.owner_id = ? AND f.status = 'ready'`,
+      datasetId,
+      ownerId
+    );
+    const found = this.assertFound(row, 'Dataset');
+    return { ...found, size_bytes: Number(found.size_bytes) };
   }
 
-  updateDatasetProfile(
+  async updateDatasetProfile(
     ownerId: string,
     datasetId: string,
     params: {
@@ -246,23 +272,20 @@ export class FilesRepository extends OwnerScopedRepository {
       profileJson: string;
       warningsJson: string;
     }
-  ): void {
-    this.getDatasetForOwner(ownerId, datasetId);
-    this.db
-      .prepare(
-        `UPDATE datasets
-         SET worksheet = ?, available_worksheets_json = ?, row_count = ?, column_count = ?, profile_json = ?, warnings_json = ?
-         WHERE id = ? AND owner_id = ?`
-      )
-      .run(
-        params.worksheet,
-        JSON.stringify(params.availableWorksheets),
-        params.rowCount,
-        params.columnCount,
-        params.profileJson,
-        params.warningsJson,
-        datasetId,
-        ownerId
-      );
+  ): Promise<void> {
+    await this.getDatasetForOwner(ownerId, datasetId);
+    await this.db.run(
+      `UPDATE datasets
+       SET worksheet = ?, available_worksheets_json = ?, row_count = ?, column_count = ?, profile_json = ?, warnings_json = ?
+       WHERE id = ? AND owner_id = ?`,
+      params.worksheet,
+      JSON.stringify(params.availableWorksheets),
+      params.rowCount,
+      params.columnCount,
+      params.profileJson,
+      params.warningsJson,
+      datasetId,
+      ownerId
+    );
   }
 }

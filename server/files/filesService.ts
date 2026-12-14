@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import {
   buildOwnerFileKey,
   createExpiringDownloadToken,
@@ -11,18 +10,19 @@ import {
 import { AuditRepository } from '../audit/auditRepo.ts';
 import { AppError } from '../core/errors.ts';
 import { PlatformSettingsRepository } from '../core/settingsRepo.ts';
+import type { AppDbExecutor } from '../db/database.ts';
 import { FilesRepository } from './filesRepo.ts';
 import { profileCsvFile, profileJsonFile, profileXlsxFile } from './profiler.ts';
 
 const ALLOWED_EXTENSIONS = new Set(['.csv', '.json', '.xlsx', '.db', '.sqlite']);
 
 export class FilesService {
-  private readonly db: DatabaseSync;
+  private readonly db: AppDbExecutor;
   private readonly repo: FilesRepository;
   private readonly audit: AuditRepository;
   private readonly settingsRepo: PlatformSettingsRepository;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: AppDbExecutor) {
     this.db = db;
     this.repo = new FilesRepository(db);
     this.audit = new AuditRepository(db);
@@ -43,7 +43,7 @@ export class FilesService {
     }
   }
 
-  createUploadSession(
+  async createUploadSession(
     ownerId: string,
     input: { file_name: string; size_bytes: number; content_type?: string }
   ) {
@@ -53,12 +53,13 @@ export class FilesService {
       throw new AppError({
         code: 'file.unsupported_format',
         field: 'file_name',
-        message: 'Unsupported file format. Accepted formats: CSV, JSON, XLSX, and SQLite (.db/.sqlite).',
+        message:
+          'Unsupported file format. Accepted formats: CSV, JSON, XLSX, and SQLite (.db/.sqlite).',
         statusCode: 400,
       });
     }
 
-    const maxBytes = this.settingsRepo.get<number>('max_upload_bytes', 104857600);
+    const maxBytes = await this.settingsRepo.get<number>('max_upload_bytes', 104857600);
     if (!Number.isFinite(input.size_bytes) || input.size_bytes <= 0) {
       throw new AppError({
         code: 'validation.invalid_field',
@@ -76,12 +77,12 @@ export class FilesService {
       });
     }
 
-    const chunkSize = this.settingsRepo.get<number>('chunk_size_bytes', 2097152);
+    const chunkSize = await this.settingsRepo.get<number>('chunk_size_bytes', 2097152);
     const totalParts = Math.max(1, Math.ceil(input.size_bytes / chunkSize));
     const sessionId = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
-    const session = this.repo.createUploadSession({
+    const session = await this.repo.createUploadSession({
       id: sessionId,
       ownerId,
       targetName: safeBase,
@@ -101,8 +102,8 @@ export class FilesService {
     };
   }
 
-  getUploadSessionStatus(ownerId: string, sessionId: string) {
-    const session = this.repo.getUploadSessionForOwner(ownerId, sessionId);
+  async getUploadSessionStatus(ownerId: string, sessionId: string) {
+    const session = await this.repo.getUploadSessionForOwner(ownerId, sessionId);
     return {
       session_id: session.id,
       status: session.status,
@@ -113,8 +114,13 @@ export class FilesService {
     };
   }
 
-  uploadPart(ownerId: string, sessionId: string, partNumber: number, chunkBuffer: Buffer) {
-    const session = this.repo.getUploadSessionForOwner(ownerId, sessionId);
+  async uploadPart(
+    ownerId: string,
+    sessionId: string,
+    partNumber: number,
+    chunkBuffer: Buffer
+  ) {
+    const session = await this.repo.getUploadSessionForOwner(ownerId, sessionId);
     if (session.status !== 'open') {
       throw new AppError({
         code: 'validation.invalid_field',
@@ -145,7 +151,7 @@ export class FilesService {
     const existingParts = new Set<number>(JSON.parse(session.parts_json) as number[]);
     existingParts.add(partNumber);
     const sorted = Array.from(existingParts).sort((a, b) => a - b);
-    this.repo.updateSessionParts(ownerId, sessionId, sorted);
+    await this.repo.updateSessionParts(ownerId, sessionId, sorted);
 
     return {
       session_id: sessionId,
@@ -155,7 +161,7 @@ export class FilesService {
   }
 
   async completeUpload(ownerId: string, sessionId: string) {
-    const session = this.repo.getUploadSessionForOwner(ownerId, sessionId);
+    const session = await this.repo.getUploadSessionForOwner(ownerId, sessionId);
     if (session.status !== 'open') {
       throw new AppError({
         code: 'validation.invalid_field',
@@ -196,7 +202,7 @@ export class FilesService {
         fs.closeSync(writeFd);
       }
 
-      const maxBytes = this.settingsRepo.get<number>('max_upload_bytes', 104857600);
+      const maxBytes = await this.settingsRepo.get<number>('max_upload_bytes', 104857600);
       if (actualSize > maxBytes || actualSize === 0) {
         throw new AppError({
           code: 'file.too_large',
@@ -227,10 +233,10 @@ export class FilesService {
         }
       }
 
-      const retentionDays = this.settingsRepo.get<number>('retention_days_files', 30);
+      const retentionDays = await this.settingsRepo.get<number>('retention_days_files', 30);
       const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
 
-      const fileRow = this.repo.createUploadedFile({
+      const fileRow = await this.repo.createUploadedFile({
         id: fileId,
         ownerId,
         originalName: session.target_name,
@@ -245,7 +251,7 @@ export class FilesService {
       let dataset = null;
       if (profiled) {
         const dsId = crypto.randomUUID();
-        const dsRow = this.repo.createDataset({
+        const dsRow = await this.repo.createDataset({
           id: dsId,
           ownerId,
           fileId: fileRow.id,
@@ -257,13 +263,19 @@ export class FilesService {
           profileJson: JSON.stringify(profiled.profile),
           warningsJson: JSON.stringify(profiled.warnings),
         });
-        dataset = this.serializeDataset(dsRow, fileRow.file_ext, fileRow.size_bytes, fileRow.expires_at, true);
+        dataset = this.serializeDataset(
+          dsRow,
+          fileRow.file_ext,
+          fileRow.size_bytes,
+          fileRow.expires_at,
+          true
+        );
       }
 
-      this.repo.updateSessionStatus(ownerId, sessionId, 'completed');
+      await this.repo.updateSessionStatus(ownerId, sessionId, 'completed');
       this.cleanupSessionChunks(ownerId, sessionId, parts);
 
-      this.audit.record({
+      await this.audit.record({
         actorId: ownerId,
         action: 'file.upload_complete',
         resourceType: 'uploaded_file',
@@ -281,7 +293,7 @@ export class FilesService {
         // Ignore cleanup failure
       }
       this.cleanupSessionChunks(ownerId, sessionId, parts);
-      this.repo.updateSessionStatus(ownerId, sessionId, 'failed');
+      await this.repo.updateSessionStatus(ownerId, sessionId, 'failed');
       throw err;
     }
   }
@@ -309,7 +321,7 @@ export class FilesService {
       file_id: row.file_id,
       name: row.name,
       file_ext: fileExt,
-      size_bytes: sizeBytes,
+      size_bytes: Number(sizeBytes),
       worksheet: row.worksheet,
       available_worksheets: JSON.parse(row.available_worksheets_json) as string[],
       row_count: row.row_count,
@@ -321,23 +333,24 @@ export class FilesService {
     };
   }
 
-  listFiles(ownerId: string) {
+  async listFiles(ownerId: string) {
     return this.repo.listFilesForOwner(ownerId);
   }
 
-  listDatasets(ownerId: string) {
-    return this.repo
-      .listDatasetsForOwner(ownerId)
-      .map((d) => this.serializeDataset(d, d.file_ext, d.size_bytes, d.expires_at, false));
+  async listDatasets(ownerId: string) {
+    const rows = await this.repo.listDatasetsForOwner(ownerId);
+    return rows.map((d) =>
+      this.serializeDataset(d, d.file_ext, d.size_bytes, d.expires_at, false)
+    );
   }
 
-  getDataset(ownerId: string, datasetId: string) {
-    const d = this.repo.getDatasetForOwner(ownerId, datasetId);
+  async getDataset(ownerId: string, datasetId: string) {
+    const d = await this.repo.getDatasetForOwner(ownerId, datasetId);
     return this.serializeDataset(d, d.file_ext, d.size_bytes, d.expires_at, true);
   }
 
   async selectWorksheet(ownerId: string, datasetId: string, worksheet: string) {
-    const d = this.repo.getDatasetForOwner(ownerId, datasetId);
+    const d = await this.repo.getDatasetForOwner(ownerId, datasetId);
     if (d.file_ext !== '.xlsx') {
       throw new AppError({
         code: 'validation.invalid_field',
@@ -356,7 +369,7 @@ export class FilesService {
     }
     const filePath = resolveSafeStoragePath(d.storage_key);
     const profiled = await profileXlsxFile(filePath, worksheet);
-    this.repo.updateDatasetProfile(ownerId, datasetId, {
+    await this.repo.updateDatasetProfile(ownerId, datasetId, {
       worksheet: profiled.worksheet,
       availableWorksheets: profiled.availableWorksheets,
       rowCount: profiled.rowCount,
@@ -367,8 +380,8 @@ export class FilesService {
     return this.getDataset(ownerId, datasetId);
   }
 
-  createFileDownloadLink(ownerId: string, fileId: string) {
-    const file = this.repo.getFileForOwner(ownerId, fileId);
+  async createFileDownloadLink(ownerId: string, fileId: string) {
+    const file = await this.repo.getFileForOwner(ownerId, fileId);
     const { token, expiresAt } = createExpiringDownloadToken({
       ownerId,
       resourceType: 'file',
@@ -381,11 +394,11 @@ export class FilesService {
     };
   }
 
-  deleteFile(ownerId: string, fileId: string): void {
-    const file = this.repo.getFileForOwner(ownerId, fileId);
+  async deleteFile(ownerId: string, fileId: string): Promise<void> {
+    const file = await this.repo.getFileForOwner(ownerId, fileId);
     deleteObject(file.storage_key);
-    this.repo.markFileDeleted(ownerId, file.id);
-    this.audit.record({
+    await this.repo.markFileDeleted(ownerId, file.id);
+    await this.audit.record({
       actorId: ownerId,
       action: 'file.delete',
       resourceType: 'uploaded_file',
@@ -394,11 +407,13 @@ export class FilesService {
     });
   }
 
-  expireStaleFiles(): number {
+  async expireStaleFiles(): Promise<number> {
     const now = new Date().toISOString();
-    const expired = this.db
-      .prepare("SELECT id, owner_id, storage_key FROM uploaded_files WHERE status = 'ready' AND expires_at <= ?")
-      .all(now) as Array<{ id: string; owner_id: string; storage_key: string }>;
+    const expired = await this.db.all<{
+      id: string;
+      owner_id: string;
+      storage_key: string;
+    }>("SELECT id, owner_id, storage_key FROM uploaded_files WHERE status = 'ready' AND expires_at <= ?", now);
 
     for (const f of expired) {
       try {
@@ -406,10 +421,8 @@ export class FilesService {
       } catch {
         // Ignore missing object
       }
-      this.db
-        .prepare("UPDATE uploaded_files SET status = 'expired' WHERE id = ?")
-        .run(f.id);
-      this.audit.record({
+      await this.db.run("UPDATE uploaded_files SET status = 'expired' WHERE id = ?", f.id);
+      await this.audit.record({
         actorId: f.owner_id,
         action: 'file.retention_expired',
         resourceType: 'uploaded_file',
