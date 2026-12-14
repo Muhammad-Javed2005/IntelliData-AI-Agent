@@ -18,6 +18,8 @@ export function createApiApp(registerV1Routes?: AppRouterRegistrar): express.Exp
   registerSecretForRedaction(settings.geminiApiKey);
   registerSecretForRedaction(process.env.CUSTOM_GEMINI_API_KEY?.trim());
   registerSecretForRedaction(process.env.GEMINI_API_KEY?.trim());
+  registerSecretForRedaction(process.env.FIREBASE_API_KEY?.trim());
+  registerSecretForRedaction(process.env.VITE_FIREBASE_API_KEY?.trim());
   registerSecretForRedaction(settings.resendApiKey);
   registerSecretForRedaction(settings.smtpPass);
   registerSecretForRedaction(settings.jwtSigningSecret);

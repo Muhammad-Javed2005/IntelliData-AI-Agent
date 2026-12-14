@@ -1,5 +1,6 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
+import { getPublicFirebaseWebConfig } from '../../src/lib/firebase-admin.ts';
 import { EmailAdapter } from '../adapters/email.ts';
 import { getSettings } from '../core/config.ts';
 import { AppError } from '../core/errors.ts';
@@ -111,6 +112,11 @@ export function createAuthRouter(): express.Router {
     } catch (err) {
       next(err);
     }
+  });
+
+  router.get('/firebase-config', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getPublicFirebaseWebConfig());
   });
 
   router.post('/firebase', authLimiter, async (req: Request, res: Response, next: NextFunction) => {

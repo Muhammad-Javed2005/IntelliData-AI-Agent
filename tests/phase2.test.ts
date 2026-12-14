@@ -323,4 +323,41 @@ describe('Phase 2 · Authentication and User Management', () => {
       resetSettingsCache();
     }
   });
+
+  it('serves public Firebase web config from environment variables without hardcoded keys', async () => {
+    const prevKey = process.env.FIREBASE_API_KEY;
+    const prevDomain = process.env.FIREBASE_AUTH_DOMAIN;
+    const prevProject = process.env.FIREBASE_PROJECT_ID;
+    try {
+      delete process.env.FIREBASE_API_KEY;
+      const disabledRes = await fetch(`${baseUrl}/v1/auth/firebase-config`);
+      expect(disabledRes.status).toBe(200);
+      const disabledJson = (await disabledRes.json()) as { enabled: boolean; apiKey: string };
+      expect(disabledJson.enabled).toBe(false);
+      expect(disabledJson.apiKey).toBe('');
+
+      process.env.FIREBASE_API_KEY = 'test-firebase-web-key';
+      process.env.FIREBASE_AUTH_DOMAIN = 'example-proj.firebaseapp.com';
+      process.env.FIREBASE_PROJECT_ID = 'example-proj';
+      const enabledRes = await fetch(`${baseUrl}/v1/auth/firebase-config`);
+      expect(enabledRes.status).toBe(200);
+      const enabledJson = (await enabledRes.json()) as {
+        enabled: boolean;
+        apiKey: string;
+        authDomain: string;
+        projectId: string;
+      };
+      expect(enabledJson.enabled).toBe(true);
+      expect(enabledJson.apiKey).toBe('test-firebase-web-key');
+      expect(enabledJson.authDomain).toBe('example-proj.firebaseapp.com');
+      expect(enabledJson.projectId).toBe('example-proj');
+    } finally {
+      if (prevKey === undefined) delete process.env.FIREBASE_API_KEY;
+      else process.env.FIREBASE_API_KEY = prevKey;
+      if (prevDomain === undefined) delete process.env.FIREBASE_AUTH_DOMAIN;
+      else process.env.FIREBASE_AUTH_DOMAIN = prevDomain;
+      if (prevProject === undefined) delete process.env.FIREBASE_PROJECT_ID;
+      else process.env.FIREBASE_PROJECT_ID = prevProject;
+    }
+  });
 });
